@@ -1,51 +1,48 @@
-# ProofUnit
+# qedup
 
 **English** · [简体中文](README.zh-CN.md)
 
-ProofUnit is a design for a reusable, agent-first command-line tool for projects that implement software in Rust and verify parts of it with Charon, Aeneas, and Lean 4. Its unit of work is a Rust module, its production entry points, and the specifications, proofs, and tests that support a claim about them. An agent should be able to find that unit, scaffold it, check it on its own, and explain what needs to run after a change.
+An agent-first shell CLI for Rust/Lean verification units. Discover compiled Rust modules, scaffold a mirrored proof directory, extract a function with Charon/Aeneas, and check a Lean theorem against the generated definition. The same CLI explains evidence and plans checks after a Git diff. Python 3.11+, POSIX, no third-party Python runtime dependencies. [MIT](LICENSE).
 
-**Project status: design review.** This repository currently contains the bilingual introduction, a [detailed design in Chinese](docs/design.zh-CN.md), and the [MIT license](LICENSE). The commands and skills below describe the proposed interface. There is no installable CLI or released skill pack yet.
+## Try it
 
-## The problem
+From this repository, install the CLI in a virtual environment and list its agent skills:
 
-Suppose a store correctly recognizes an old request, but a caller still performs a side effect after receiving the historical response. Rebuilding the store's proof alone says little about the caller. Conversely, moving a Rust declaration can change source locations while leaving its extracted behavior unchanged. A verifier that uses one repository-wide fingerprint for every decision makes both changes expensive to understand.
-
-ProofUnit would keep the original sources and tool identities for provenance, discover dependencies from the build, and explain separately what changed in the model, its connection to production, and its tests.
-
-## A verification unit
-
-For a package named `store`, the Rust module `journal::recording` would have a stable home:
-
-```text
-crates/store/src/journal/recording.rs
-proofs/store/journal/recording/
-  Spec.lean              # User-visible contract
-  Refines.lean           # Theorem referring to an extracted production entry
-  Counterexamples.lean   # Optional negative cases
-  unit.toml              # Optional overrides or boundary declarations
+```sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/qedup skills --json
 ```
 
-The resolved Cargo package and Rust module determine the directory. Targets, features, and tool versions distinguish build variants. Generated Lean files live in build output. Shared contracts can be imported by several units. A separate composition unit can cover a guarantee that crosses a caller, a store, and an external effect.
+The [worked example](examples/store) is a standalone project. Copy it to a new directory, initialize Git and commit its files. Use the installed CLI with that Git root as the current directory. The [backend guide](docs/backend.md) describes the pinned Rust nightly, Charon/Aeneas and Lean/Lake prerequisites. Installing the Python package alone supports planning and skill management; compilation uses your provisioned tools.
 
-## Proposed shell workflow
+```sh
+qedup discover --json
+qedup init store::journal --dry-run --json
+qedup init store::journal
+qedup explain store::journal --json
+qedup affected --base HEAD --json
+qedup check store::journal --jobs 1 --json
+```
 
-| Command | What an agent gets |
-| --- | --- |
-| `proofunit discover --json` | Units, resolved modules, targets, and ambiguous or unsupported cases |
-| `proofunit init store::journal::recording --dry-run --json` | A proposed directory and minimal configuration for review |
-| `proofunit init store::journal::recording` | New skeleton files; existing handwritten proofs are preserved |
-| `proofunit explain store::journal::recording --json` | Production entries, generated declarations, proof dependencies, assumptions, tests, and missing links |
-| `proofunit affected --base origin/main --json` | An ordered plan with a reason for every run, reuse, or unresolved dependency |
-| `proofunit check store::journal::recording --json` | Execution results and evidence for the selected unit and its prerequisites |
+The example checks both that historical requests preserve the current connection and that current requests revoke it. An exact native test exercises the caller. The kernel audit checks that the theorem lives in Refines, its statement directly mentions the generated production declaration and the specified predicate, and its axioms stay within the documented allowlist. A project still needs to review whether that statement expresses its intended behavior.
 
-A model can pass while its production connection remains open. The CLI should report both facts. An incomplete extraction, a missing artifact, or a test that selected zero cases must never produce a verified production claim.
+## Layout and agent workflow
 
-## Agent skills
+```text
+src/journal.rs
+proofs/store/journal/
+  Spec.lean          # Observable contract
+  Refines.lean       # Theorem about generated code
+  unit.toml          # Roots, theorem, boundaries and exact test cases
+```
 
-The proposed skill pack has four workflows: discover and explain a project, scaffold a unit, plan checks after a diff, and execute checks and interpret evidence. Skills use the same CLI and versioned JSON as developers and CI. Agents write the intended behavior and review exceptional trust assumptions. The CLI resolves symbols, computes dependencies, and validates results. A skill cannot mark a check as passed.
+Build output and receipts live in `.qedup/`. Use `requires` for cross-unit checks; imports of qedup unit namespaces also select prerequisites. Queries output schema-versioned JSON with `--json`. Exit 0 is a completed command, 1 a failure and 2 an incomplete check or discovery/plan gap. A scaffold is reported as a scaffold. Historical evidence in explain is labelled accordingly.
 
-## Portability and reuse
+Install the four bundled skills in an explicitly selected directory with `qedup skills --install /path/to/skills`. Existing differing instructions are preserved and reported as conflicts. The skills guide discovery, scaffolding, diff planning and verification without granting extra permissions.
 
-The first backend targets Cargo → Charon → Aeneas → Lean/Lake. Repository-specific paths, tool pins, build profiles, and test targets belong in project configuration. A backend declares which inputs it can track and which claims its evidence supports. Unknown dependencies widen the plan or leave an explicit gap. Original artifacts and negative cases remain available for inspection.
+## Efficiency and limits
 
-Design feedback is welcome through an issue. Include a minimal module layout, the change, and which checks you expected to run or reuse. See the [Chinese design](docs/design.zh-CN.md) for the proposed boundaries, result model, and MVP acceptance cases.
+One job by default; a shared Cargo target, incremental rustdoc, streamed subprocess logs, bounded stage generations and input/output receipts. Cross-invocation verification reuse is opt-in for a controlled environment. Planning is conservative for unknown workspace inputs. v0.1 supports library modules and direct Rust free-function roots; it does not infer a business invariant or guarantee arbitrary external tools are hermetic.
+
+[Backend, configuration, evidence and resource model](docs/backend.md) · [Chinese design and roadmap](docs/design.zh-CN.md). Report bugs with tool versions, command, minimal project and expected stage selection. Omit credentials and private logs.

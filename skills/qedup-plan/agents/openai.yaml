@@ -1,0 +1,3 @@
+interface:
+  display_name: "Plan affected checks"
+  short_description: "Explain diff impact and conservative rechecks"

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Discover proof units"
+  short_description: "Locate Rust modules, proof roots and assumptions"

@@ -1,0 +1,9 @@
+.qedup/
+__pycache__/
+*.egg-info/
+dist/
+build/
+.venv/
+target/
+.lake/
+.ruff_cache/

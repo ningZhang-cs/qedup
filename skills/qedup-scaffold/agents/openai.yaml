@@ -1,0 +1,3 @@
+interface:
+  display_name: "Scaffold a proof unit"
+  short_description: "Preview and generate a mirrored verification unit"

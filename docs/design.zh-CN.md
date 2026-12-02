@@ -1,12 +1,14 @@
-# ProofUnit 设计评审稿
+# qedup 设计评审稿
 
 [English overview](../README.md) · [中文首页](../README.zh-CN.md)
+
+**版本说明**：本文保留原设计目标。v0.1 已交付六个 CLI 子命令、真实工具链后端和四个 skills。当前支持的输入范围、受控缓存前提与精确验收见[后端说明](backend.md)。
 
 ## 1. 一个 agent 的开发过程
 
 agent 写完 Rust 实现，执行 `discover` 找到真实模块，执行 `init --dry-run` 审阅对应目录和配置，随后生成骨架。agent 在 Spec 中写用户承诺，在 Refines 中把这项承诺连接到真实抽取的函数，并写一个能推翻错误实现的反例。单元既可独立运行，也可由 CI 调用。下次改动时，`affected` 解释哪些证据过期、有哪些可复用，`check` 实际验证。
 
-首版定位为可在 shell、CI 和 agent 会话中调用的独立 CLI。具体采用哪种语言实现可以在原型阶段决定。CLI 不依赖某个 agent 平台、固定远端主机、绝对路径或业务仓库。技能包可随项目安装到 agent 支持的位置。
+首版定位为可在 shell、CI 和 agent 会话中调用的独立 CLI。v0.1 用 Python 3.11 标准库实现，安装后通过 qedup 命令调用。CLI 不依赖某个 agent 平台、固定远端主机、绝对路径或业务仓库。技能包可随项目安装到 agent 支持的位置。
 
 ## 2. 以模块为目录，以性质为交付物
 
@@ -16,7 +18,7 @@ Rust 模块和证明目录的默认映射取自当前构建的 Cargo 包、targe
 
 ## 3. 少量配置，明确边界
 
-工作区级配置提供 Cargo workspace、证明根、构建后端、固定工具链和默认 target/features。仅有例外的单元再补充 unit.toml。例如下面只表达拟议字段的含义：
+工作区级配置提供 Cargo workspace、证明根、构建后端、固定工具链和默认 target/features。仅有例外的单元再补充 unit.toml。下面用一个自由函数表示抽取边界，实际项目还需要填写证明定理和规格名。
 
 ```toml
 # proofs/store/journal/recording/unit.toml
@@ -24,7 +26,7 @@ Rust 模块和证明目录的默认映射取自当前构建的 Cargo 包、targe
 roots = ["store::journal::recording::record_transaction"]
 
 [[boundary]]
-symbol = "store::storage::Transaction::commit"
+symbol = "store::storage::commit_transaction"
 contract = "Shared.Storage.CommitOutcome"
 
 [[test]]
@@ -38,7 +40,7 @@ case = "historical_replay_preserves_current_connection"
 
 CLI 负责发现、生成、规划、执行、解释和回执校验。首个后端组合 Cargo 的编译配置、Charon 的 Rust 中间表示、Aeneas 的 Lean 生成物及 Lake 的模块依赖。适配器输出实际输入、输出、工具身份和不支持的情况。保留生成目录与手写目录的界限；再次 init 仅填补缺失项，已有文件差异返回计划供人工处理。第一版先打通这条栈，再考虑扩充后端。
 
-| 拟议 skill | 触发例子 | 交付给 agent 的东西 |
+| skill | 触发例子 | 交付给 agent 的东西 |
 | --- | --- | --- |
 | 查询与解释 | “哪个定理覆盖这个 Rust 入口？” | 运行 discover/explain，展示原符号、调用者、模型或生产对应、前提及缺口 |
 | 生成单元 | “给这个模块准备证明目录” | 解析目标，展示 dry-run，根据歧义生成最小 TOML；产出可编辑骨架，标出待写部分 |
@@ -68,4 +70,4 @@ CLI 负责发现、生成、规划、执行、解释和回执校验。首个后�
 | 编译变体改变、工具升级、证据删除或测试零匹配 | 阻止错误复用，返回可操作的诊断；不能产生生产性质通过的结论 |
 | 第二个独立仓库接入 | 只通过项目配置和已有后端完成发现、生成与检查；记录仍依赖第一个仓库的假设并修正 |
 
-评估看三件事：首次接入所需手写配置、同一变更前后的实际耗时、与完整验收相比的漏选。交付顺序建议为 CLI 查询与骨架、单元执行与可追溯回执、变更分析、skills 和第二项目验证。本文描述设计，不构成工具已经通过上述场景的声明。
+评估看三件事：首次接入所需手写配置、同一变更前后的实际耗时、与完整验收相比的漏选。交付顺序建议为 CLI 查询与骨架、单元执行与可追溯回执、变更分析、skills 和第二项目验证。每次发布区分设计目标与在指定工具链上实际通过的场景。

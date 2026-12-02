@@ -1,0 +1,10 @@
+[extract]
+roots = ["store::journal::should_revoke"]
+
+[proof]
+theorem = "Qe2ba4b5c29b52ea7.replay_ok"
+spec = "Qe2ba4b5c29b52ea7.expected"
+
+[[test]]
+target = "store/lib"
+case = "tests::old_request_keeps_connection"
