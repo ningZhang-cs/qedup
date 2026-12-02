@@ -2,11 +2,11 @@
 
 [English overview](../README.md) · [中文首页](../README.zh-CN.md)
 
-**版本说明**：本文保留原设计目标。v0.1 已交付六个 CLI 子命令、真实工具链后端和四个 skills。当前支持的输入范围、受控缓存前提与精确验收见[后端说明](backend.md)。
+**版本说明**：v0.2 增加面向 PR 的 `verify`、按页 Lean 验证、资源调度和缓存维护。当前配置、证据前提和验收结果见[后端说明](backend.md)。
 
 ## 1. 一个 agent 的开发过程
 
-agent 写完 Rust 实现，执行 `discover` 找到真实模块，执行 `init --dry-run` 审阅对应目录和配置，随后生成骨架。agent 在 Spec 中写用户承诺，在 Refines 中把这项承诺连接到真实抽取的函数，并写一个能推翻错误实现的反例。单元既可独立运行，也可由 CI 调用。下次改动时，`affected` 解释哪些证据过期、有哪些可复用，`check` 实际验证。
+agent 写完 Rust 实现，执行 `discover` 找到真实模块，执行 `init --dry-run` 审阅对应目录和配置，随后生成骨架。agent 在 Spec 中写用户承诺，在 Refines 中把这项承诺连接到真实抽取的函数，并写一个能推翻错误实现的反例。单元既可独立运行，也可由 CI 调用。下次改动时，`affected` 解释 Git 变化的影响，`verify` 核对当前证据、执行必要步骤并报告覆盖差异。单个单元可用 `check` 定位失败。
 
 首版定位为可在 shell、CI 和 agent 会话中调用的独立 CLI。v0.1 用 Python 3.11 标准库实现，安装后通过 qedup 命令调用。CLI 不依赖某个 agent 平台、固定远端主机、绝对路径或业务仓库。技能包可随项目安装到 agent 支持的位置。
 

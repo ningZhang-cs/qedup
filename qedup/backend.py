@@ -8,10 +8,21 @@ import subprocess
 import time
 from pathlib import Path
 
-from .core import Problem, capture, digest, save_json, sha, tool
+from .core import (
+    Problem,
+    capture,
+    digest,
+    inherited_fds,
+    inside,
+    read_toml,
+    save_json,
+    sha,
+    tool,
+)
 from .discovery import library, packages, rust_env
 from .inputs import Inputs
-from .plan import order, unit_config, unit_graph
+from .pages import check_pages
+from .plan import cargo_test_target, order, unit_config, unit_graph
 
 
 def strings(values, pattern, what):
@@ -37,7 +48,13 @@ class Job:
     def command(self, argv, cwd, log, env=None):
         with log.open("wb") as f:
             rc = subprocess.run(
-                argv, check=False, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT
+                argv,
+                check=False,
+                cwd=cwd,
+                env=env,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                pass_fds=inherited_fds(),
             ).returncode
         if rc:
             with log.open("rb") as f:
@@ -45,13 +62,31 @@ class Job:
                 tail = f.read().decode(errors="replace")
             raise Problem(f"{argv[0]} exited {rc}; log: {log}\n{tail}")
 
-    def stage(self, name, inputs, run):
-        key = digest(inputs)
+    def stage(self, name, inputs, run, *, portable=False):
+        key = digest([name, inputs])
         folder = self.folder / name
         receipt = folder / "receipt.json"
+        explain = (
+            "missing successful receipt" if self.reuse else "receipt reuse disabled"
+        )
+        labels = (
+            {k: digest(v) for k, v in inputs.items()}
+            if isinstance(inputs, dict)
+            else {}
+        )
         if self.reuse and receipt.is_file():
             try:
                 old = json.loads(receipt.read_text())
+                changed = sorted(
+                    k
+                    for k in labels.keys() | old.get("inputs", {}).keys()
+                    if old.get("inputs", {}).get(k) != labels.get(k)
+                )
+                explain = (
+                    "changed: " + ", ".join(changed)
+                    if changed
+                    else "invalid receipt or stored output"
+                )
                 if (
                     old.get("integrity")
                     == digest({k: v for k, v in old.items() if k != "integrity"})
@@ -81,13 +116,27 @@ class Job:
             shutil.rmtree(folder)
         folder.mkdir()
         start = time.monotonic()
-        detail = run(folder)
+        action = "run"
+        if portable and self.reuse:
+            from .resources import shared_enabled, shared_stage
+
+            if shared_enabled(self.project):
+                detail, hit, producer = shared_stage(self.project, key, folder, run)
+                if hit:
+                    action, explain = (
+                        "reuse",
+                        "verified shared artifact: " + str(producer),
+                    )
+            else:
+                detail = run(folder)
+        else:
+            detail = run(folder)
         files = {
             f.relative_to(folder).as_posix(): sha(f)
             for f in sorted(folder.rglob("*"))
             if f.is_file()
         }
-        record = {"key": key, "files": files, "detail": detail}
+        record = {"key": key, "inputs": labels, "files": files, "detail": detail}
         sealed = {**record, "integrity": digest(record)}
         if self.project.pending is None:
             save_json(receipt, sealed)
@@ -96,11 +145,11 @@ class Job:
         self.stages.append(
             {
                 "stage": name,
-                "action": "run",
+                "action": action,
                 "key": key,
                 "elapsed_s": round(time.monotonic() - start, 3),
                 "evidence": str(receipt),
-                "reason": "fresh execution",
+                "reason": explain,
             }
         )
         return folder, detail
@@ -160,11 +209,32 @@ def extract(job, pkg, roots, boundaries, tools, base, env):
                 raise Problem("declared boundary was not observed as opaque: " + symbol)
         return {"roots": roots, "boundaries": boundaries, "llbc_sha256": sha(out)}
 
-    return job.stage("extract", [base, roots, boundaries], execute)
+    return job.stage(
+        "extract",
+        {
+            "Rust build inputs": base,
+            "extracted functions": roots,
+            "opaque boundaries": boundaries,
+        },
+        execute,
+    )
+
+
+def translation_env():
+    # Aeneas consumes the captured IR, with a stable locale and explicit tool path.
+    return {"PATH": os.defpath, "LC_ALL": "C", "LANG": "C"}
 
 
 def translate(job, tool_path, llbc, module, envkey, roots):
+    ir_key = sha(llbc)
+
     def execute(folder):
+        # Work exclusively from a checked byte snapshot when publishing a shared object.
+        snapshot = folder / "Generated.llbc"
+        shutil.copyfile(llbc, snapshot)
+        if sha(snapshot) != ir_key:
+            raise Problem("LLBC changed during translation")
+
         job.command(
             [
                 tool_path,
@@ -176,11 +246,13 @@ def translate(job, tool_path, llbc, module, envkey, roots):
                 module + "Rust",
                 "-dest",
                 str(folder),
-                str(llbc),
+                str(snapshot),
             ],
-            job.project.root,
+            folder,
             folder / "aeneas.log",
+            translation_env(),
         )
+        snapshot.unlink()
         generated = folder / "Generated.lean"
         body = generated.read_text()
         # Accept explicit Aeneas source annotations followed by plain definitions.
@@ -198,7 +270,17 @@ def translate(job, tool_path, llbc, module, envkey, roots):
             bindings[root] = module + "Rust." + m[1]
         return {"bindings": bindings, "generated_sha256": sha(generated)}
 
-    return job.stage("translate", [envkey, sha(llbc), module, roots], execute)
+    return job.stage(
+        "translate",
+        {
+            "translator": envkey,
+            "LLBC": ir_key,
+            "module": module,
+            "extraction roots": roots,
+        },
+        execute,
+        portable=True,
+    )
 
 
 def audit_text(module, theorem, spec, bindings, contracts):
@@ -231,26 +313,23 @@ run_cmd do
 """
 
 
-def native_tests(job, pkg, cfg, base, env):
+def native_tests(job, cfg, common, build_inputs, env):
     p = job.project
     seen = set()
     for i, test in enumerate(cfg.get("test", [])):
         target = test["target"]
-        kind = target.removeprefix(pkg["name"] + "/")
-        if kind == target or not (kind == "lib" or re.fullmatch(r"test:[\w-]+", kind)):
-            raise Problem("unsupported test target: " + target)
+        package, args = cargo_test_target(target)
         case = strings([test["case"]], SYMBOL, "exact Rust case")[0]
-        if (kind, case) in seen:
+        if (target, case) in seen:
             raise Problem("duplicate test case: " + case)
-        seen.add((kind, case))
-        args = ["--lib"] if kind == "lib" else ["--test", kind[5:]]
+        seen.add((target, case))
 
-        def execute(folder, args=args, case=case, target=target):
+        def execute(folder, args=args, case=case, target=target, package=package):
             argv = [
                 tool(p.cfg, "cargo"),
                 "test",
                 "-p",
-                pkg["name"],
+                package,
                 *args,
                 *p.cargo_flags(),
                 case,
@@ -265,14 +344,21 @@ def native_tests(job, pkg, cfg, base, env):
                     raise Problem("test did not run and pass exactly: " + case)
             return {"target": target, "case": case}
 
-        job.stage("test-" + str(i), [base, target, case], execute)
+        job.stage(
+            "test-" + str(i),
+            {
+                "Rust build inputs": build_inputs[package],
+                "toolchain and environment": common,
+                "target": target,
+                "test case": case,
+            },
+            execute,
+        )
 
 
-def verify(
-    project, uid, cfg, pkg, source_inputs, lean_inputs, common, env, dep_results
-):
+def verify(project, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_results):
     module = project.lean_name(uid)
-    job = Job(project, uid, bool(common["environment_id"]))
+    job = Job(project, uid, bool(common["environment_id"]) and not project.full)
     handwritten = project.unitdir(uid)
     roots = strings(cfg.get("extract", {}).get("roots", []), SYMBOL, "extraction roots")
     boundaries = {b["symbol"]: b["contract"] for b in cfg.get("boundary", [])}
@@ -283,7 +369,7 @@ def verify(
             raise Problem(f"{root} is outside the Rust module for {uid}")
     if len(boundaries) != len(cfg.get("boundary", [])):
         raise Problem("duplicate boundary symbol")
-    native_tests(job, pkg, cfg, [common, source_inputs], env)
+    native_tests(job, cfg, common, build_inputs, env)
     if not roots:
         return {
             "unit": uid,
@@ -305,7 +391,12 @@ def verify(
         roots,
         boundaries,
         tools,
-        [common, source_inputs, tool_ids["charon"], tool_ids.get("charon-driver")],
+        [
+            common,
+            build_inputs[pkg["name"]],
+            tool_ids["charon"],
+            tool_ids.get("charon-driver"),
+        ],
         env,
     )
     translated, mapping = translate(
@@ -313,7 +404,13 @@ def verify(
         tools["aeneas"],
         folder / "Generated.llbc",
         module,
-        [common, tool_ids["aeneas"]],
+        {
+            "engine": common["engine"],
+            "environment id": common["environment_id"],
+            "translator digest": tool_ids["aeneas"],
+            "translator path": tools["aeneas"],
+            "env": translation_env(),
+        },
         roots,
     )
     proof = cfg.get("proof", {})
@@ -333,88 +430,19 @@ def verify(
         mapping["bindings"],
         list(boundaries.values()),
     )
-    lean_project = Path(
-        os.environ.get("QEDUP_LAKE_PROJECT", project.cfg.get("lake_project", "."))
-    )
-    lean_project = (project.root / lean_project).resolve()
-    lake = tool(project.cfg, "lake")
-    lean = tool(project.cfg, "lean")
-    hand = {
-        name: sha(handwritten / name)
-        for name in ("Spec.lean", "Refines.lean", "Counterexamples.lean")
-        if (handwritten / name).is_file()
-    }
-    dep_keys = [d["stages"][-1]["key"] for d in dep_results]
     if any(d["status"] != "checked" for d in dep_results):
         raise Problem("incomplete prerequisite for " + uid)
-
-    def compile_pages(folder):
-        page_dir = folder / module
-        page_dir.mkdir()
-        shutil.copyfile(translated / "Generated.lean", page_dir / "Generated.lean")
-        for name in hand:
-            shutil.copyfile(handwritten / name, page_dir / name)
-        (page_dir / "Audit.lean").write_text(audit)
-        # The selected Lake project supplies the actual compiled dependency paths.
-        lean_env = os.environ.copy()
-        path = (
-            capture([lake, "env", "printenv", "LEAN_PATH"], lean_project)
-            .decode()
-            .strip()
-        )
-        imported = [
-            str(project.cache / "units" / project.lean_name(d["unit"]) / "lean")
-            for d in dep_results
-        ]
-        lean_env["LEAN_PATH"] = os.pathsep.join([str(folder), *imported, path])
-        # Resolve the elan-selected compiler in the Lake project's toolchain context.
-        if (
-            Path(lean).name == "lean"
-            and not os.environ.get("QEDUP_LEAN")
-            and not project.cfg.get("tools", {}).get("lean")
-        ):
-            prefix = capture([lean, "--print-prefix"], lean_project).decode().strip()
-            compiler = str(Path(prefix) / "bin/lean")
-        else:
-            compiler = lean
-        pages = ["Generated", "Spec", "Refines"]
-        if "Counterexamples.lean" in hand:
-            pages.append("Counterexamples")
-        pages.append("Audit")
-        for name in pages:
-            stem = page_dir / name
-            job.command(
-                [
-                    compiler,
-                    "-DwarningAsError=true",
-                    "-j",
-                    str(common["jobs"]),
-                    "-o",
-                    str(stem.with_suffix(".olean")),
-                    str(stem.with_suffix(".lean")),
-                ],
-                folder,
-                folder / (name + ".log"),
-                lean_env,
-            )
-        return {
-            "theorem": proof["theorem"],
-            "spec": proof["spec"],
-            "checked_pages": pages,
-        }
-
-    key = [
+    verified = check_pages(
+        job,
+        module,
+        translated / "Generated.lean",
+        handwritten,
+        audit,
+        proof,
+        dep_results,
         common,
         lean_inputs,
-        mapping["generated_sha256"],
-        hand,
-        audit,
-        dep_keys,
-        str(lean_project),
-        capture([lean, "--version"], lean_project).decode(),
-        capture([lake, "--version"], lean_project).decode(),
-    ]
-    _, verified = job.stage("lean", key, compile_pages)
+    )
     return {
         "unit": uid,
         "status": "checked",
@@ -427,17 +455,59 @@ def verify(
     }
 
 
+def mutation_stamps(project, names):
+    """Detect changes reverted to the same bytes during a non-hermetic build."""
+    candidates = {project.root}
+    for name in names:
+        file = project.root / name
+        candidates.add(file)
+        folder = file.parent
+        while folder.is_relative_to(project.root) and folder not in candidates:
+            candidates.add(folder)
+            folder = folder.parent
+    stamps = {}
+    for path in candidates:
+        try:
+            stat = path.lstat()
+        except FileNotFoundError:
+            continue
+        stamps[path] = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns)
+    return stamps
+
+
+def checked_inputs(project, names):
+    # Scripts read by Cargo and native tests can depend on execute permissions.
+    return {
+        n: [value, (project.root / n).stat().st_mode & 0o777]
+        for n, value in project.hashes(names).items()
+    }
+
+
 def check(project, uid, jobs):
+    result = check_many(project, [uid], jobs)
+    return {**result, "unit": uid}
+
+
+def check_many(project, uids, jobs=1, *, full=False, workers=1, memory_mib=None):
+    project.cache.mkdir(exist_ok=True, parents=True)
+    names = project.files()
+    explicit = project.cfg.get("extra_inputs", [])
+    before = mutation_stamps(project, [*names, *explicit])
+    if read_toml(project.root / "qedup.toml") != project.cfg:
+        raise Problem("project configuration changed before validation")
     graph = unit_graph(project)
-    sequence = order(graph, [uid])
+    sequence = order(graph, uids)
     pkgs = {p["name"]: p for p in packages(project)}
     ownership = Inputs(project, pkgs.values())
     project.pending = []
-    extras = project.extra_inputs()
-    names = project.files()
+    extras = checked_inputs(project, project.extra_inputs())
     proof_prefix = project.proofs.relative_to(project.root).as_posix() + "/"
-    inputs = project.hashes(n for n in names if not n.startswith(proof_prefix))
-    proof_inputs = project.hashes(n for n in names if n.startswith(proof_prefix))
+    inputs = checked_inputs(
+        project, (n for n in names if not n.startswith(proof_prefix))
+    )
+    proof_inputs = checked_inputs(
+        project, (n for n in names if n.startswith(proof_prefix))
+    )
     env = rust_env(project)
     env["CARGO_BUILD_JOBS"] = str(jobs)
     common = {
@@ -459,54 +529,94 @@ def check(project, uid, jobs):
     # Every locally versioned Lean dependency/config outside a unit is conservative
     # input to kernel validation. External prebuilt libraries belong to the sealed
     # environment contract; without its id, execution receipts are never reused.
+    source_roots = [
+        inside(project.root, path) for path in project.cfg.get("lean_source_roots", [])
+    ]
+    managed_sources = {
+        n
+        for n in (inputs | proof_inputs)
+        if n.endswith(".lean")
+        and any((project.root / n).is_relative_to(root) for root in source_roots)
+    }
+    project.lean_sources = {n for n in (inputs | proof_inputs) if n.endswith(".lean")}
     lean_inputs = digest(
         {
             n: h
             for n, h in (inputs | proof_inputs).items()
-            if (n.endswith(".lean") and not n.startswith(proof_prefix))
-            or (
-                n.startswith(proof_prefix)
-                and Path(n).name
-                not in {
-                    "Spec.lean",
-                    "Refines.lean",
-                    "Counterexamples.lean",
-                    "unit.toml",
-                }
+            if n not in managed_sources
+            and (
+                (n.endswith(".lean") and not n.startswith(proof_prefix))
+                or (
+                    n.startswith(proof_prefix)
+                    and Path(n).name
+                    not in {
+                        "Spec.lean",
+                        "Refines.lean",
+                        "Counterexamples.lean",
+                        "unit.toml",
+                    }
+                )
+                or Path(n).name.startswith(("lake", "lean-toolchain"))
             )
-            or Path(n).name.startswith(("lake", "lean-toolchain"))
         }
     )
-    results = {}
+    project.full = full
+
+    configs = {name: unit_config(project, name) for name in sequence}
+    needed = {name.split("::")[0] for name in sequence}
+    needed.update(
+        cargo_test_target(t["target"])[0]
+        for cfg in configs.values()
+        for t in cfg.get("test", [])
+    )
+    if missing := needed - pkgs.keys():
+        raise Problem(f"unavailable Cargo workspace package: {sorted(missing)}")
+    workspace_key = digest(inputs)
+    build_inputs = {
+        package: digest(
+            {p: h for p, h in inputs.items() if ownership.relevant(p, package)}
+        )
+        if project.cfg.get("package_inputs") == "isolated"
+        else workspace_key
+        for package in needed
+    }
+
+    def run_unit(n, prereqs):
+        pkg = n.split("::")[0]
+        return verify(
+            project,
+            n,
+            configs[n],
+            pkgs[pkg],
+            build_inputs,
+            lean_inputs,
+            common,
+            env,
+            prereqs,
+        )
+
     try:
-        for n in sequence:
-            prerequisites = order(graph, graph[n])
-            pkg = n.split("::")[0]
-            selected = (
-                inputs
-                if project.cfg.get("package_inputs") != "isolated"
-                else {
-                    path: h
-                    for path, h in inputs.items()
-                    if ownership.relevant(path, pkg)
-                }
-            )
-            results[n] = verify(
-                project,
-                n,
-                unit_config(project, n),
-                pkgs[pkg],
-                digest(selected),
-                lean_inputs,
-                common,
-                env,
-                [results[x] for x in prerequisites],
-            )
+        from .resources import run_units
+
+        results, budget = run_units(
+            graph,
+            uids,
+            run_unit,
+            jobs=jobs,
+            workers=workers,
+            memory_mib=memory_mib,
+            unit_mib=project.cfg.get("unit_memory_mib", 2304),
+            project=project,
+        )
     finally:
         after = project.files()
         if (
-            project.hashes(n for n in after if not n.startswith(proof_prefix)) != inputs
-            or project.hashes(n for n in after if n.startswith(proof_prefix))
+            before != mutation_stamps(project, [*after, *explicit])
+            or checked_inputs(
+                project, (n for n in after if not n.startswith(proof_prefix))
+            )
+            != inputs
+            or checked_inputs(project, (n for n in after if n.startswith(proof_prefix)))
             != proof_inputs
         ):
             # Artifacts produced from a moving tree must never become reusable.
@@ -516,15 +626,17 @@ def check(project, uid, jobs):
                 ):
                     r.unlink(missing_ok=True)
             raise Problem("inputs changed during validation")
-    if extras != project.extra_inputs():
+    if extras != checked_inputs(project, project.extra_inputs()):
         raise Problem("declared resources changed during validation")
     for path, receipt in project.pending:
         save_json(path, receipt)
     project.pending = None
     return {
-        "unit": uid,
         "variant": project.variant(),
-        "status": results[uid]["status"],
+        "budget": budget,
+        "status": "checked"
+        if all(r["status"] == "checked" for r in results.values())
+        else "incomplete",
         "units": list(results.values()),
         "provenance": {
             "head": capture(["git", "rev-parse", "HEAD"], project.root)

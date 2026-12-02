@@ -2,16 +2,37 @@
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 
 from .backend import check
 from .core import Problem, Project, lock
 from .discovery import discover, scaffold
 from .plan import affected, unit_config, unit_graph
+from .resources import storage
 from .skillpack_io import skills
+from .verification import last_verification, verify_pr
 
 
 def display(result):
+    if result["command"] == "verify":
+        lines = [f"{result['status']}  ({result['mode']})"] if "mode" in result else []
+        if "candidate" in result:
+            lines.append(
+                f"base {result['base'][:12]}   candidate {result['candidate']['head'][:12]}"
+            )
+        for name in ("removed", "new_assumptions"):
+            lines.extend(
+                f"{name}  {item}" for item in result.get("coverage", {}).get(name, [])
+            )
+        for unit in result.get("units", []):
+            actions = ", ".join(
+                f"{stage['stage']}={stage['action']}" for stage in unit["stages"]
+            )
+            lines.append(f"{unit['unit']}  {unit['status']}  {actions}")
+        lines.extend(result.get("gaps", []))
+        lines.extend(result[k] for k in ("error", "next") if k in result)
+        return "\n".join(lines)
     if "error" in result:
         return result["error"]
     if "plan" in result:
@@ -39,13 +60,20 @@ def display(result):
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="qedup", description="Discover, scaffold and verify Rust/Lean units"
     )
-    parser.add_argument("--version", action="version", version="qedup 0.1.0")
+    parser.add_argument("--version", action="version", version="qedup 0.2.0")
     cmds = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("discover", "init", "explain", "affected", "check"):
+    for name in ("discover", "init", "explain", "affected", "check", "verify"):
         sub = cmds.add_parser(name)
         sub.add_argument("--json", action="store_true")
         sub.add_argument("--project", type=Path, default=Path.cwd())
@@ -53,10 +81,51 @@ def main(argv=None):
             sub.add_argument("unit")
         if name == "init":
             sub.add_argument("--dry-run", action="store_true")
-        if name == "affected":
+        if name in ("affected", "verify"):
             sub.add_argument("--base", required=True)
         if name == "check":
-            sub.add_argument("--jobs", type=int, default=1)
+            sub.add_argument("--jobs", type=positive, default=1)
+        if name == "verify":
+            sub.add_argument(
+                "--jobs", type=positive, default=1, help="threads per running unit"
+            )
+            sub.add_argument(
+                "--workers", type=positive, default=1, help="maximum concurrent units"
+            )
+            sub.add_argument(
+                "--memory-mib", type=positive, help="total scheduling budget"
+            )
+            sub.add_argument(
+                "--full", action="store_true", help="execute all qedup stages"
+            )
+            sub.add_argument(
+                "--pin",
+                action="store_true",
+                help="retain evidence for the clean candidate commit",
+            )
+            sub.add_argument(
+                "--baseline-manifest",
+                metavar="SHA256",
+                help="use this exact pinned baseline manifest",
+            )
+            sub.add_argument(
+                "--accept-coverage",
+                metavar="TOKEN",
+                help="acknowledge the exact reported coverage change",
+            )
+    cache = cmds.add_parser(
+        "cache", help="inspect and reclaim local verification storage"
+    )
+    modes = cache.add_subparsers(dest="cache_action", required=True)
+    for action in ("stats", "gc"):
+        m = modes.add_parser(action)
+        m.add_argument("--project", type=Path, default=Path.cwd())
+        m.add_argument("--json", action="store_true")
+        if action == "gc":
+            m.add_argument("--target-mib", type=int, required=True)
+            m.add_argument(
+                "--apply", action="store_true", help="apply the proposed removal"
+            )
     pack = cmds.add_parser("skills", help="list or install the bundled agent skills")
     pack.add_argument("--install", type=Path, metavar="DIRECTORY")
     pack.add_argument("--json", action="store_true")
@@ -71,7 +140,35 @@ def main(argv=None):
             )
             return 0
         project = Project(args.project)
-        if args.cmd == "discover":
+        if args.cmd == "verify":
+            result.update(
+                verify_pr(
+                    project,
+                    args.base,
+                    jobs=args.jobs,
+                    workers=args.workers,
+                    memory_mib=args.memory_mib,
+                    full=args.full,
+                    pin=args.pin,
+                    accept_coverage=args.accept_coverage,
+                    baseline_manifest=args.baseline_manifest,
+                )
+            )
+            rc = {"passed": 0, "failed": 1, "incomplete": 2}[result["status"]]
+        elif args.cmd == "cache":
+            target = getattr(args, "target_mib", None)
+            if target is not None and target < 0:
+                raise Problem("--target-mib must be nonnegative")
+            result.update(
+                storage(
+                    project,
+                    target_bytes=None if target is None else target * 1024**2,
+                    apply=getattr(args, "apply", False),
+                )
+            )
+            if result.get("target_met") is False:
+                rc = 2
+        elif args.cmd == "discover":
             rows, gaps = discover(project)
             result.update(units=list(rows.values()), gaps=gaps)
             if gaps:
@@ -94,6 +191,22 @@ def main(argv=None):
                     }
                 )
             cfg = unit_config(project, args.unit)
+            previous = last_verification(project)
+            if previous:
+                result["pr_verification"] = {
+                    "historical": True,
+                    "status": previous["status"],
+                    "base": previous.get("base"),
+                    "candidate": previous.get("candidate"),
+                    "stages": next(
+                        (
+                            unit["stages"]
+                            for unit in previous.get("units", [])
+                            if unit["unit"] == args.unit
+                        ),
+                        [],
+                    ),
+                }
             result.update(
                 unit=args.unit,
                 variant=project.variant(),
@@ -109,13 +222,18 @@ def main(argv=None):
             if result["gaps"]:
                 rc = 2
         else:
-            if args.jobs < 1:
-                raise Problem("--jobs must be positive")
             with lock(project.cache / "check.lock"):
                 result.update(check(project, args.unit, args.jobs))
             if result["status"] != "checked":
                 rc = 2
-    except (Problem, OSError, ValueError, KeyError, TypeError) as e:
+    except (
+        Problem,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as e:
         result.update(status="error", error=str(e))
         rc = 1
     print(json.dumps(result, ensure_ascii=False) if args.json else display(result))

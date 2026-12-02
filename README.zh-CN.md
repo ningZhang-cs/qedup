@@ -22,7 +22,7 @@ qedup init store::journal --dry-run --json
 qedup init store::journal
 qedup explain store::journal --json
 qedup affected --base HEAD --json
-qedup check store::journal --jobs 1 --json
+qedup verify --base HEAD --json
 ```
 
 示例用真实 Rust 测试检查调用方：历史请求保留当前连接，当前请求执行撤销。Lean 审计确认定理来自 Refines，陈述直接引用实际生成的入口与 Spec 中的谓词，并检查所用公理。性质本身能否表达真实产品需求仍需要评审。
@@ -41,8 +41,17 @@ proofs/store/journal/
 
 运行 `qedup skills --install /path/to/skills` 可把查询、生成、影响规划、执行验收四个技能安装到指定目录。若同名技能内容不同，会报告冲突并保留原文件。
 
-## 效率与边界
+## 验收一个 PR
 
-默认单路执行，复用 Cargo 目标目录和 rustdoc 增量构建，子进程日志直接写文件。每阶段只保留最近一代，受控环境可显式启用跨调用的回执复用。默认对未知工作区依赖保守重验。v0.1 支持库模块和直接自由函数入口；业务性质、外部合同与构建环境的完整性仍由使用者说明。
+以实际评审基线运行以下命令。如果是首次验收干净基线，用 `--base HEAD`。输出会列出实际候选、覆盖变化和每个阶段的执行或复用依据。退出 0 表示已配置检查通过，1 表示失败，2 表示证据不足或覆盖变化需要确认。
 
-[后端、配置与资源说明](docs/backend.md) · [中文设计与后续方向](docs/design.zh-CN.md)。报告问题时请附工具版本、命令、最小项目与预期阶段，去除私密日志和凭据。
+```sh
+qedup verify --base origin/main --json
+qedup verify --base origin/main --full --json
+qedup cache stats --json
+qedup cache gc --target-mib 1024 --json
+```
+
+用 `--pin` 固定干净提交的验收证据。跨次复用要求可信且不可变的 `QEDUP_ENVIRONMENT_ID`。用 `--workers` 设置并行单元上限，用 `--jobs` 设置单元内部线程，可另给 `--memory-mib` 总预算。跨工作树共享由项目启用。缓存回收默认预览，指定 `--apply` 才执行。
+
+当前后端支持库模块和直接自由函数入口。业务规格和外部合同前提由项目提供。[后端、证据与资源说明](docs/backend.md) · [中文设计](docs/design.zh-CN.md)。

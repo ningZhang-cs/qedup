@@ -1,5 +1,11 @@
 ---
 name: qedup-verify
-description: Execute a qedup unit and interpret exact Rust test, LLBC, Aeneas translation and Lean kernel evidence for an agent or CI handoff.
+description: Verify a Rust and Lean pull request with qedup, interpret tested properties and reusable evidence, or rerun an individual unit for diagnosis.
 ---
-Run `qedup check <unit> --jobs <budget> --json` in the configured trusted build environment. The default budget is one job. Leave receipt reuse disabled unless the environment provider supplies a valid immutable QEDUP_ENVIRONMENT_ID. Record source provenance, Rust variant, stage actions, evidence paths and boundary assumptions. Exit 2 denotes an incomplete unit; exit 1 denotes failure. A checked theorem certifies its actual statement, not every caller or the behavior of an external boundary. Preserve the log for a failure; fix the first failing stage before rechecking.
+
+Run `qedup verify --base <review-base> --json` from the candidate checkout. Use the actual review base. Preserve the candidate identity, scope, coverage delta, stage actions and evidence references from that result.
+
+- Exit 0 means all configured checks passed for that candidate. Exit 1 means a check failed. Exit 2 means verification needs more evidence or a coverage decision. Read `next`, `gaps` and the failing stage output.
+- A coverage change may need an exact approval token. Describe the property or test affected. Use a token only with explicit approval. A removed proof is a change in coverage even when the Rust is unchanged.
+- Use `qedup check <unit> --json` to diagnose one unit. Use `verify --full` when comparing against a fresh execution of every stage on the same inputs. A clean verified commit can be retained with `verify --pin`.
+- Use cross-run receipts only in a controlled environment with a valid immutable `QEDUP_ENVIRONMENT_ID`. For parallel jobs distinguish `--workers` from per-unit `--jobs` and keep the memory reservation within the host budget.
