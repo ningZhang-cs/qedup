@@ -22,7 +22,7 @@ qedup init store::journal --dry-run --json
 qedup init store::journal
 qedup explain store::journal --json
 qedup affected --base HEAD --json
-qedup check store::journal --jobs 1 --json
+qedup verify --base HEAD --json
 ```
 
 The example checks both that historical requests preserve the current connection and that current requests revoke it. An exact native test exercises the caller. The kernel audit checks that the theorem lives in Refines, its statement directly mentions the generated production declaration and the specified predicate, and its axioms stay within the documented allowlist. A project still needs to review whether that statement expresses its intended behavior.
@@ -41,8 +41,17 @@ Build output and receipts live in `.qedup/`. Use `requires` for cross-unit check
 
 Install the four bundled skills in an explicitly selected directory with `qedup skills --install /path/to/skills`. Existing differing instructions are preserved and reported as conflicts. The skills guide discovery, scaffolding, diff planning and verification without granting extra permissions.
 
-## Efficiency and limits
+## Verify a pull request
 
-One job by default; a shared Cargo target, incremental rustdoc, streamed subprocess logs, bounded stage generations and input/output receipts. Cross-invocation verification reuse is opt-in for a controlled environment. Planning is conservative for unknown workspace inputs. v0.1 supports library modules and direct Rust free-function roots; it does not infer a business invariant or guarantee arbitrary external tools are hermetic.
+Run the command against the review base, using `--base HEAD` for a first run on a clean baseline. The JSON describes the candidate, coverage additions or losses, and fresh or reused stage results. Exit 0 means the configured checks passed. Exit 1 means failure. Exit 2 means evidence is incomplete or a coverage decision is required.
 
-[Backend, configuration, evidence and resource model](docs/backend.md) · [Chinese design and roadmap](docs/design.zh-CN.md). Report bugs with tool versions, command, minimal project and expected stage selection. Omit credentials and private logs.
+```sh
+qedup verify --base origin/main --json
+qedup verify --base origin/main --full --json
+qedup cache stats --json
+qedup cache gc --target-mib 1024 --json
+```
+
+Use `--pin` to keep verified evidence for a clean commit. Configure a trusted, immutable `QEDUP_ENVIRONMENT_ID` to enable receipt reuse. For independent units, set `--workers` and an optional `--memory-mib` cap. `--jobs` controls threads per unit. Worktree sharing is opt-in. Cache GC previews changes unless `--apply` is supplied.
+
+The current backend supports library modules and direct Rust free-function roots. Projects supply the business specifications and any external assumptions. [Backend and evidence contract](docs/backend.md) · [Chinese design](docs/design.zh-CN.md).

@@ -10,6 +10,19 @@ from .discovery import packages
 from .inputs import Inputs
 
 
+def cargo_test_target(target):
+    match = re.fullmatch(
+        r"([A-Za-z_][\w-]*)/(lib|(?:test|bin):[\w-]+)", target, re.ASCII
+    )
+    if not match:
+        raise Problem("unsupported test target: " + str(target))
+    pkg, selector = match.groups()
+    if selector == "lib":
+        return pkg, ["--lib"]
+    kind, name = selector.split(":")
+    return pkg, ["--" + kind, name]
+
+
 def unit_config(project, uid):
     cfg = read_toml(project.unitdir(uid) / "unit.toml")
     for table, allowed in (
@@ -120,6 +133,13 @@ def affected(project, base):
     sequence = order(graph, current)
     all_units = old_units | current
     reasons = {u: set() for u in all_units}
+    rust_packages = {}
+    if project.cfg.get("package_inputs") == "isolated":
+        for uid in all_units:
+            rust_packages[uid] = {uid.split("::")[0]}
+            if uid in current:
+                for test in unit_config(project, uid).get("test", []):
+                    rust_packages[uid].add(cargo_test_target(test["target"])[0])
     for path in paths:
         owner = None
         if path.startswith(prefix):
@@ -137,7 +157,11 @@ def affected(project, base):
         targets = [owner] if local else all_units
         # Without a closed-input contract unknown resource reads widen to all.
         if not local and project.cfg.get("package_inputs") == "isolated":
-            targets = [u for u in targets if inputs.relevant(path, u.split("::")[0])]
+            targets = [
+                u
+                for u in targets
+                if any(inputs.relevant(path, p) for p in rust_packages[u])
+            ]
         for u in targets:
             reasons[u].add(path)
     for extra in project.extra_inputs():

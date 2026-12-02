@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from .core import Problem, capture, check_id, digest, inside, lock, tool
+from .resources import gate
 
 
 def rust_env(project):
@@ -63,7 +64,10 @@ def compiled_modules(project, package, collision=False):
         "json",
         "--document-private-items",
     ]
-    with lock(target_dir / "qedup.lock"):
+    with (
+        gate(project.cache / "outputs.lock", exclusive=False),
+        lock(target_dir / "qedup.lock"),
+    ):
         capture(argv, project.root, env)
         out = (
             target_dir

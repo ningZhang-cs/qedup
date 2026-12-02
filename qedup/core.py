@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from contextvars import ContextVar
 from pathlib import Path
 
 GIT_INPUTS = ["--", ".", ":(exclude).qedup", ":(exclude)target", ":(exclude).lake"]
@@ -41,8 +42,32 @@ def inside(root, path):
     return resolved
 
 
+_child_locks = ContextVar("qedup_child_locks", default=())
+
+
+def inherited_fds():
+    return _child_locks.get()
+
+
+@contextlib.contextmanager
+def child_holds(fd):
+    """Keep the same flock alive if the verification driver dies before its tool."""
+    token = _child_locks.set((*inherited_fds(), fd))
+    try:
+        yield
+    finally:
+        _child_locks.reset(token)
+
+
 def capture(argv, cwd, env=None):
-    p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, check=False)
+    p = subprocess.run(
+        argv,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        check=False,
+        pass_fds=inherited_fds(),
+    )
     if p.returncode:
         raise Problem(
             f"{argv[0]} exited {p.returncode}: {p.stderr[-2400:].decode(errors='replace')}"
@@ -63,7 +88,8 @@ def lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        with child_holds(f.fileno()):
+            yield
 
 
 def tool(cfg, name):

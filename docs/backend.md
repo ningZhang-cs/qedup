@@ -24,7 +24,7 @@ git init -q
 git add .
 git commit -qm "example baseline"
 qedup discover --json
-qedup check store::journal --json
+qedup verify --base HEAD --json
 ```
 
 ## Configuration
@@ -35,14 +35,22 @@ Rustdoc discovers inline and path-attributed modules in the chosen compiled libr
 
 An optional top-level `requires = ["store::journal"]` makes one unit a prerequisite of another. To check a multi-layer property, select its real caller as the root of the composition unit and import/check its providers. Locating two files together does not prove the caller invokes the intended effect. Scope assertion and theorem quality are reviewed by the user. All tested entry points and declared boundaries refer to real symbols in the chosen LLBC. A configured boundary (`[[boundary]] symbol, contract`) must occur as opaque/foreign and the theorem statement must directly reference the contract. Unsupported opaque materialization fails; arbitrary external Lean axioms are rejected. Built-in axioms permitted in the audited theorem: propext, Classical.choice and Quot.sound. Handwritten Counterexamples.lean is compiled if present; native tests are selected by exact harness case and must produce a matching pass.
 
+## PR verification and pinned evidence
+
+Run `qedup verify --base <review-base> --json` from the candidate checkout. Each configured unit must have an applicable result. Git planning explains source changes, and stage input keys determine which checks must run. The report records the resolved base and candidate commit, the working contents and index identity, coverage, per-stage results and resource limits. A clean baseline can be pinned on first verification or explicitly with `--pin`. To select an exact retained record use `--baseline-manifest SHA256` with the same base commit. When an automatically selected baseline record is unavailable, the tool checks the current candidate and reports the unavailable history.
+
+Coverage tracks the declared extraction roots, theorem and specification names, exact tests, proof pages and assumptions. A registered obligation removed or replaced requires an exact approval or an authorized migration. Review specification changes and the meaning of tests even when their names stay the same. The output provides the exact coverage delta and the approval token. Use `--accept-coverage TOKEN` after reviewing that delta. An approval already present in the base policy uses the separate `policy_token`. The current candidate cannot authorize its own loss of coverage. Removing every candidate unit leaves the run incomplete.
+
+A pinned record retains the receipts and original referenced stage files in the repository's Git common directory. Version 0.1 receipts do not have the current per-page and input identities. The first 0.2 check regenerates that evidence. Pinned evidence remains separate from worktree builds and cache GC protects it. Pinned records and shared objects belong to the same trusted local operator. Use `--full` to execute every qedup stage for a comparison. Cargo's own normal incremental build remains available.
+
 ## Planning, caching and cost
 
-* Discover calls Cargo metadata then rustdoc JSON, which reflects cfg and path resolution; compatible docs share a Cargo target per variant. Check shares one local Cargo target, serializes checks in a workspace, and defaults to one Cargo build job / Lean thread. Set `--jobs N` to change this worker budget (not a hard OS resource quota).
+* Discover calls Cargo metadata and rustdoc JSON. Compatible targets share a Cargo documentation target per variant. A verification request defaults to one running unit and one build job or Lean thread per unit. `--workers` sets independent unit concurrency, `--jobs` sets threads per unit, and `--memory-mib` sets a total scheduling cap. Dependency units execute once per request. Configure `unit_memory_mib` using measurements of the project's expensive jobs. Reservations are admission estimates and the OS can be configured to enforce a separate hard limit.
 * Affected compares the requested base directly with the working tree, including untracked, non-ignored sources and both sides of renames. It emits candidate stages. Actual check may reuse fewer stages when tools, declared resources or environment also change. `unchanged` in a plan is never an attestation.
-* The default Rust scope is conservative over workspace inputs. Set `package_inputs = "isolated"` only if workspace packages read inputs inside their own Cargo path-dependency closure or the shared root; include tests, fixtures and build-script reads. Changes to manifests still widen scope. Cross-unit proof references and explicit prerequisites propagate to consumers. The planner does not infer dynamic runtime calls or invent missing tests.
+* The default Rust scope is conservative over workspace inputs. Set `package_inputs = "isolated"` only if workspace packages read inputs inside their own Cargo path-dependency closure or the shared root; include tests, fixtures and build-script reads. Changes to manifests still widen scope. Cross-unit proof references and explicit prerequisites propagate to consumers. An exact native case uses `package/lib`, `package/test:name` or `package/bin:name`. A test in another package is valid and binds that package's inputs as well. The planner does not infer dynamic runtime calls or invent missing tests.
 * By default every selected stage executes; Cargo still gets its normal incremental target. For reusable execution receipts, a trusted build environment provider sets `QEDUP_ENVIRONMENT_ID` to an immutable environment identity covering the complete compiler, dependencies, prebuilt Lean modules, external runner libraries, platform and runtime/test conditions. Disable receipt reuse for nondeterministic tests, unpinned system resources, ambient services, or untracked inputs. An arbitrary constant in a changing developer environment is insufficient. Add deterministic ignored fixture paths via extra_inputs. Only use reviewed project code and toolchains; qedup is a build tool for a trusted workspace, not a sandbox for hostile build scripts or Lean tactics.
-* Each stage keys its true variant and input hashes. Extraction retains raw LLBC. Lean reuse requires exact generated source, handwritten pages, relevant dependency evidence, environment and audit inputs. No span stripping or equivalence by name. Output files and receipt integrity are checked on a hit. Receipts publish after the input snapshot is rechecked. Receipts are local evidence, not signatures or distributed attestations.
-* Each unit/stage retains its latest result or partial diagnostic log. Proof sources are outside build output. Cargo targets may grow as normal; `.qedup/` is disposable when no jobs are using it. Archive receipts and referenced outputs separately if long-term revision history is required. Exact hashes are streamed; one process memoizes repeated file reads against file identity and change stamps. Raw LLBC and rustdoc JSON are presently decoded in memory. No hard cache-size limit or remote cache is implemented.
+* Each stage keys its variant and input hashes. Extraction retains raw LLBC. Lean reads its actual import headers and keys each page by the exact source and dependency artifacts it consumes. Set `lean_source_roots` for local Lean sources beyond the standard unit pages. Output contents and receipt integrity are checked on a hit. Receipts publish after the input snapshot is rechecked. These records are local evidence under the trusted operator model. `explain` can also display prior PR stage decisions as historical records.
+* Each worktree stage retains its latest result or partial diagnostic log. Enable eligible shared stages with `shared_cache = true` or `QEDUP_SHARED_CACHE=1` and a controlled environment ID. Normal Rust build and raw extraction can depend on the checkout path and remain local. Translation can share exact LLBC inputs. Generated Lean leaves can share exact source and tool inputs. To share an additional detached leaf, declare it in `portable_lean_pages` only after checking that its inputs are confined to the page and immutable libraries. Inspect logical bytes across registered worktrees with `qedup cache stats --json`. Preview a reclamation plan with `qedup cache gc --target-mib N --json`; add `--apply` to reclaim. Activity locks and pinned evidence restrict removals. The cap is a reclamation target. Cargo builds may grow between maintenance runs.
 
 The design draws on [Cargo's shared build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html), [Lake module targets and traces](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/), [Ninja's compiler-discovered dependencies](https://ninja-build.org/manual.html#ref_headers) and [Bazel's separation of action keys and content digests](https://bazel.build/remote/caching). Qedup uses local receipts and the existing compilers; it does not implement Bazel's remote protocol.
 
@@ -51,11 +59,12 @@ The design draws on [Cargo's shared build cache](https://doc.rust-lang.org/cargo
 ```sh
 python -m unittest discover -s tests -v
 python tests/toolchain_acceptance.py
+python tests/worktree_acceptance.py
 ```
 
 The second command expects the toolchain above and QEDUP_LAKE_PROJECT pointing at a prepared project. It constructs two independent temporary Git workspaces; it checks the working example, a proof-only edit, an unrelated Rust declaration, a caller regression, zero matching tests, rejection of sorry, and a fresh path-attributed module in a differently named crate. It prints cold/warm wall time and file sizes; these are fixture measurements, not large-project benchmarks.
 
-### Example measurements
+### v0.1 example measurements
 
 One macOS arm64 run of the installed 0.1.0 wheel, one worker, one library unit, with the pinned tools and prebuilt Aeneas Lean library already installed. The initial workspace had an empty project cache. All three commands used the same trusted fixture environment ID.
 
@@ -66,3 +75,19 @@ One macOS arm64 run of the installed 0.1.0 wheel, one worker, one library unit, 
 | Edit only a comment in Spec.lean | Lean pages and theorem audit | 6.72 s | 2,105 MiB |
 
 The project cache after these three commands contained 1,921,737 logical file bytes, including 137,482 bytes of unit evidence. This excludes the installed compilers, the global Cargo cache and the prepared Lake library. The Darwin wait4 figure for each command is a process high-water observation, not a sum of simultaneous resident memory. Reuse cut time and memory on this fixture; a fresh Lean check still reached about 2.1 GiB. Measure your own workload before increasing parallelism.
+
+### v0.2 acceptance measurements
+
+The private Sandproof pilot on Linux selected one existing production numeric helper, the native boundary test and a native test in the controller package that calls it. The corresponding Lean statement was adapted to import the direct extraction. Sandproof's existing conditional proof dependencies and project checks are still tracked separately. Its existing targeted runner passed both Rust cases and the original Lean page.
+
+Three paired runs used matching candidate snapshots and the same provisioned environment. `--full` bypassed qedup receipts. Both modes retained Cargo's standard build cache and the fixed prebuilt Lean libraries.
+
+| Scenario | Incremental | Full |
+| --- | ---: | ---: |
+| Edit only the refinement page, median across three pairs | 3.33 s, 2 stages executed | 7.11 s, 8 stages executed |
+| Maximum RSS on the same page edits | about 2.41 GiB | about 2.41 GiB |
+| GNU time filesystem output count per paired run | 192 | 33,488 |
+
+The page edit saved 3.78 seconds at the median, or 53%. Unchanged inputs took 1.22 seconds with all eight stages reused in the same checkout. An intentionally wrong conversion factor failed the original native boundary assertion under both modes. A rehearsal of an actual Sandproof PR also passed both modes for the configured numeric property. That property is a subset of the full project validation. The preceding paired page-edit runs provide the controlled comparison.
+
+In the standalone worktree fixture on macOS, the first check took 19.33 seconds, repeat verification took 1.39 seconds, and a second worktree took 8.62 seconds with two Lean leaves reused. Two simultaneous requests for the same new leaves caused each eligible leaf to execute once. Available memory admitted one heavy worker at a time in that run. In the same fixture, cache GC reclaimed 5,490,154 logical bytes. All seven stages reused valid evidence after restoring the pinned origin. The Sandproof pilot reclaimed about 1.20 GiB of allocated workspace and cache blocks, measured immediately after GC. Explicit baseline verification after reclamation passed. Disk writes, allocated storage and peak process RSS are different measurements.
