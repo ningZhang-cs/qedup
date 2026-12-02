@@ -12,6 +12,9 @@ from pathlib import Path
 
 
 def main():
+    # This standalone fixture compares identical build inputs. Git recreates
+    # standard permissions according to umask, while copytree preserves modes.
+    os.umask(0o077)
     repo = Path(__file__).resolve().parents[1]
     env = os.environ | {
         "PYTHONPATH": str(repo),
@@ -22,6 +25,9 @@ def main():
         tmp = Path(tmp).resolve()
         primary = tmp / "a"
         shutil.copytree(repo / "examples/store", primary)
+        for source in primary.rglob("*"):
+            if source.is_file():
+                source.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
 
         config = primary / "qedup.toml"
         config.write_text(config.read_text() + '\nportable_lean_pages = ["Spec"]\n')
@@ -69,7 +75,11 @@ def main():
                 args.append("--full")
             result, wall, rss = call(root, args)
             stages = {
-                s["stage"]: {"action": s["action"], "reason": s["reason"]}
+                s["stage"]: {
+                    "action": s["action"],
+                    "reason": s["reason"],
+                    "key": s["key"],
+                }
                 for u in result["units"]
                 for s in u["stages"]
             }
@@ -107,8 +117,16 @@ def main():
         assert all(s["action"] == "run" for s in cold.values())
         assert all(s["action"] == "reuse" for s in same.values())
         second = report("second-worktree", secondary)
-        assert second["lean-Generated"]["action"] == "reuse", second
+        assert second["lean-Spec"]["key"] == cold["lean-Spec"]["key"], second
         assert second["lean-Spec"]["action"] == "reuse", second
+        # Charon and Aeneas may emit checkout-dependent text. Sharing Generated
+        # requires equality of the complete action key and source bytes.
+        expected = (
+            "reuse"
+            if second["lean-Generated"]["key"] == cold["lean-Generated"]["key"]
+            else "run"
+        )
+        assert second["lean-Generated"]["action"] == expected, second
         size("after-second")
         # Both workers receive identical new IR, unseen by the baseline.
         for root in (primary, secondary):
