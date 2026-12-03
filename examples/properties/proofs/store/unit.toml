@@ -1,0 +1,20 @@
+[[property]]
+id = "wired_replay"
+page = "Wiring"
+theorem = "Q52b5e20f559958f3.Wiring_ok"
+statement = "Q52b5e20f559958f3.PublicReplay"
+roots = ["store::revoke_on_replay"]
+uses = ["store::journal#keeps_old"]
+
+[[property]]
+id = "public_replay"
+page = "Replay"
+theorem = "Q52b5e20f559958f3.Replay_ok"
+statement = "Q52b5e20f559958f3.PublicReplay"
+roots = ["store::revoke_on_replay"]
+uses = ["store#wired_replay"]
+sites = [{ id = "decision", source = "src/lib.rs", caller = "store::revoke_on_replay", callee = "store::journal::should_revoke", obligation = "Q52b5e20f559958f3.PublicReplay", premise = "The real caller delegates the old request and returns the keep decision.", evidence = "store#wired_replay" }]
+
+[[test]]
+target = "store/lib"
+case = "tests::old_request_keeps_connection"

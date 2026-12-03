@@ -2,7 +2,7 @@
 
 [English overview](../README.md) · [中文首页](../README.zh-CN.md)
 
-**版本说明**：v0.2 增加面向 PR 的 `verify`、按页 Lean 验证、资源调度和缓存维护。当前配置、证据前提和验收结果见[后端说明](backend.md)。
+v0.3 在同一单元中分别验收具名性质，使用 `Approved.lean` 固定命题，通过 `qedup bounds` 展示契约、调用点和前提。原有单定理单元继续可用。当前配置、证据前提和验收结果见[后端说明](backend.md)。
 
 ## 1. 一个 agent 的开发过程
 

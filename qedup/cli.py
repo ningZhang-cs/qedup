@@ -5,11 +5,12 @@ import json
 import subprocess
 from pathlib import Path
 
+from . import bounds
 from .backend import check
 from .core import Problem, Project, lock
 from .discovery import discover, scaffold
 from .plan import affected, unit_config, unit_graph
-from .resources import storage
+from .resources import BudgetUnavailable, storage
 from .skillpack_io import skills
 from .verification import last_verification, verify_pr
 
@@ -30,11 +31,21 @@ def display(result):
                 f"{stage['stage']}={stage['action']}" for stage in unit["stages"]
             )
             lines.append(f"{unit['unit']}  {unit['status']}  {actions}")
+            lines.extend(bounds.unit_lines(unit))
+        if "declarations" in result:
+            lines.extend(
+                [
+                    "Current declarations",
+                    *bounds.declaration_lines(result["declarations"]),
+                ]
+            )
         lines.extend(result.get("gaps", []))
         lines.extend(result[k] for k in ("error", "next") if k in result)
         return "\n".join(lines)
     if "error" in result:
         return result["error"]
+    if result["command"] == "bounds":
+        return bounds.format_bounds(result)
     if "plan" in result:
         return "\n".join(
             [
@@ -55,7 +66,9 @@ def display(result):
                 f"  {s['action']:5} {s['stage']}  {s['elapsed_s']:.3f}s  {s['evidence']}"
                 for s in unit["stages"]
             )
+            lines.extend(bounds.unit_lines(unit))
             lines.extend(unit.get("gaps", []))
+        lines.extend(result.get("gaps", []))
         return "\n".join(lines)
     return json.dumps(result, ensure_ascii=False, indent=2)
 
@@ -71,14 +84,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="qedup", description="Discover, scaffold and verify Rust/Lean units"
     )
-    parser.add_argument("--version", action="version", version="qedup 0.2.0")
+    parser.add_argument("--version", action="version", version="qedup 0.3.0")
     cmds = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("discover", "init", "explain", "affected", "check", "verify"):
+    for name in (
+        "discover",
+        "init",
+        "explain",
+        "affected",
+        "check",
+        "verify",
+        "bounds",
+    ):
         sub = cmds.add_parser(name)
         sub.add_argument("--json", action="store_true")
         sub.add_argument("--project", type=Path, default=Path.cwd())
         if name in ("init", "explain", "check"):
             sub.add_argument("unit")
+        if name == "bounds":
+            sub.add_argument(
+                "unit", nargs="?", help="optional unit id, defaults to all units"
+            )
         if name == "init":
             sub.add_argument("--dry-run", action="store_true")
         if name in ("affected", "verify"):
@@ -155,6 +180,10 @@ def main(argv=None):
                 )
             )
             rc = {"passed": 0, "failed": 1, "incomplete": 2}[result["status"]]
+            if not result["units"]:
+                result["declarations"] = bounds.declarations(project)
+        elif args.cmd == "bounds":
+            result.update(bounds.query(project, args.unit))
         elif args.cmd == "cache":
             target = getattr(args, "target_mib", None)
             if target is not None and target < 0:
@@ -214,7 +243,7 @@ def main(argv=None):
                 evidence=evidence,
                 requires=unit_graph(project)[args.unit],
                 gaps=[]
-                if cfg.get("proof", {}).get("theorem")
+                if cfg.get("property") or cfg.get("proof", {}).get("theorem")
                 else ["refinement theorem not configured"],
             )
         elif args.cmd == "affected":
@@ -223,9 +252,27 @@ def main(argv=None):
                 rc = 2
         else:
             with lock(project.cache / "check.lock"):
-                result.update(check(project, args.unit, args.jobs))
-            if result["status"] != "checked":
-                rc = 2
+                bounds.record_check(project, args.unit, "started")
+                try:
+                    result.update(check(project, args.unit, args.jobs))
+                except BudgetUnavailable as exc:
+                    bounds.record_check(project, args.unit, "incomplete", error=exc)
+                    result.update(status="incomplete", units=[], gaps=[str(exc)])
+                except (
+                    Problem,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    subprocess.SubprocessError,
+                ) as exc:
+                    bounds.record_check(project, args.unit, "failed", error=exc)
+                    raise
+                else:
+                    bounds.record_check(
+                        project, args.unit, result["status"], result=result
+                    )
+            rc = {"checked": 0, "failed": 1, "incomplete": 2}[result["status"]]
     except (
         Problem,
         OSError,

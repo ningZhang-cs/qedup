@@ -35,6 +35,52 @@ Rustdoc discovers inline and path-attributed modules in the chosen compiled libr
 
 An optional top-level `requires = ["store::journal"]` makes one unit a prerequisite of another. To check a multi-layer property, select its real caller as the root of the composition unit and import/check its providers. Locating two files together does not prove the caller invokes the intended effect. Scope assertion and theorem quality are reviewed by the user. All tested entry points and declared boundaries refer to real symbols in the chosen LLBC. A configured boundary (`[[boundary]] symbol, contract`) must occur as opaque/foreign and the theorem statement must directly reference the contract. Unsupported opaque materialization fails; arbitrary external Lean axioms are rejected. Built-in axioms permitted in the audited theorem: propext, Classical.choice and Quot.sound. Handwritten Counterexamples.lean is compiled if present; native tests are selected by exact harness case and must produce a matching pass.
 
+## Named properties and bounds
+
+A named property has a stable ID in its Rust unit, one proof page, a fully qualified theorem, its fully qualified approved proposition and its extraction roots. Multiple properties can share a root. A property can refer to a checked provider using `unit#property`. The source for the complete proposition lives in `Approved.lean`. Include the allowed input and result conditions explicitly. Keep the theorem's implementation in the selected proof page. Use `[[boundary]]` for an opaque Rust symbol and its reviewed Lean contract. Use per-property `contracts` to show the specific declarations a property relies on. Each property in a shared extraction must disclose its unit’s configured opaque contracts.
+
+A call-site entry records an ID, a workspace-relative Rust source path and a human-readable premise. A checked site also identifies the caller and callee Rust symbols, a reviewed Lean proposition in the consumer Approved module, and its provider property. Missing or unresolved evidence keeps the site unproved. The reviewer's job includes checking that the referenced formal proposition really expresses the human-readable premise for the source use. Writing a description or declaring a dependency does not discharge the obligation. The public [worked example](../examples/properties) contains the compilable declarations and proofs.
+
+```toml
+[[property]]
+id = "public_replay"
+page = "Replay"
+theorem = "Q52b5e20f559958f3.Replay_ok"
+statement = "Q52b5e20f559958f3.PublicReplay"
+roots = ["store::revoke_on_replay"]
+uses = ["store#wired_replay"]
+
+[[property.sites]]
+id = "decision"
+source = "src/lib.rs"
+caller = "store::revoke_on_replay"
+callee = "store::journal::should_revoke"
+obligation = "Q52b5e20f559958f3.PublicReplay"
+premise = "The real caller delegates the old request and returns the keep decision."
+evidence = "store#wired_replay"
+```
+
+In this example the journal exports two independently checked properties. The caller's wiring proof uses the journal's kept-request theorem. The public property uses the wiring proof. The call-site evidence must prove the approved obligation in the consumer unit; its root source and a unique direct call in the extracted Rust body must match the declaration. Function pointers, closures and ambiguous or unmatched calls can leave a registered site unproved. Each obligation remains visible with its own result and reason. Use the actual unit namespace reported by `init`. Read `qedup bounds [unit] --json` before editing a proof. Current declarations, the previous PR verification and the latest single-unit check are separate JSON fields. Historical records refer to the saved commit and working contents. Exit 0 from this inspection means the query succeeded. Run `qedup check <unit>` or `qedup verify --base <review-base>` for a current result. A property can be checked, failed or blocked. A failed prerequisite or a missing call-site proof prevents the consumer from passing. Legacy `[proof]` units remain available and show their originally declared boundaries.
+
+### Existing project extraction providers
+
+Projects that already have an approved extraction and Lean build pipeline may select a reviewed Python adapter in their unit configuration. The default backend invokes Charon and Aeneas directly. A provider executes project code with the privileges of the invoking verification process. Review the exact script and its recipe before running it.
+
+```toml
+[extract]
+provider = "tools/verified_extraction.py"
+provider_inputs = ["verification/recipe.json", "tools/check_translation.py"]
+```
+
+Paths are workspace-relative. List every project file used by the adapter to decide that an extraction is valid. The adapter runs from the workspace root with `--workspace <path> --output <private-stage-directory>`. It must check the candidate, pinned toolchain and original artifacts according to the project's registered procedure. It emits:
+
+- `Generated.llbc` with the extraction roots and recorded opaque calls, plus a `Generated.lean` import page.
+- `bindings.json`, a map from each configured Rust root to its exact Lean definition.
+- `translation.json` with a `functions` array mapping `rust_name` to `lean_name` and `lean_file`. The matching row must represent one local transparent function (`is_local = true`, `is_opaque = false`). Include the mapped Lean source files in the output.
+- `provider.json` with `files` mapping output-relative paths to their SHA-256 and `prebuilt` mapping Lean module names to records. Each prebuilt record includes the workspace-relative `source`, `source_sha256`, absolute `olean` path and `olean_sha256`. The configured Lake project must resolve each selected module to that exact compiled object.
+
+Qedup checks the original LLBC, the exact set of bindings, the translation rows and source/object identities. A successful registered-extraction receipt can be reused only when its inputs and output hashes still match. Source and object hashes are checked again on reuse and Lake's chosen object is checked before compiling the proof. The project remains responsible for establishing that the registered files actually came from its approved original procedure. The provider script, declared recipe inputs and relevant project configuration contribute to approval of the named property baseline. Preserve the original provider evidence under the project's retention policy.
+
 ## PR verification and pinned evidence
 
 Run `qedup verify --base <review-base> --json` from the candidate checkout. Each configured unit must have an applicable result. Git planning explains source changes, and stage input keys determine which checks must run. The report records the resolved base and candidate commit, the working contents and index identity, coverage, per-stage results and resource limits. A clean baseline can be pinned on first verification or explicitly with `--pin`. To select an exact retained record use `--baseline-manifest SHA256` with the same base commit. When an automatically selected baseline record is unavailable, the tool checks the current candidate and reports the unavailable history.
@@ -59,6 +105,7 @@ The design draws on [Cargo's shared build cache](https://doc.rust-lang.org/cargo
 ```sh
 python -m unittest discover -s tests -v
 python tests/toolchain_acceptance.py
+python tests/property_acceptance.py
 python tests/worktree_acceptance.py
 ```
 

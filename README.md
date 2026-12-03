@@ -41,6 +41,12 @@ Build output and receipts live in `.qedup/`. Use `requires` for cross-unit check
 
 Install the four bundled skills in an explicitly selected directory with `qedup skills --install /path/to/skills`. Existing differing instructions are preserved and reported as conflicts. The skills guide discovery, scaffolding, diff planning and verification without granting extra permissions.
 
+## Review assumptions and call sites
+
+Run `qedup bounds` to inspect all configured units or `qedup bounds store::journal --json` for one unit. Each named property lists its approved Lean statement, Rust roots, external contracts, prerequisite properties, and declared call-site obligations. A site without a proof reference is shown as missing evidence. Historical verification results have their own candidate and status. Run `verify` or `check` for a new verdict.
+
+A unit can register multiple `[[property]]` entries with separate proof pages and a shared `Approved.lean`. Review the complete proposition and the definitions it uses. A proof that requires an extra premise must still inhabit that reviewed type. The [property example](examples/properties) demonstrates cross-module reuse. The [backend contract](docs/backend.md#named-properties-and-bounds) explains proof references and approval of changed statements.
+
 ## Verify a pull request
 
 Run the command against the review base, using `--base HEAD` for a first run on a clean baseline. The JSON describes the candidate, coverage additions or losses, and fresh or reused stage results. Exit 0 means the configured checks passed. Exit 1 means failure. Exit 2 means evidence is incomplete or a coverage decision is required.

@@ -1,0 +1,13 @@
+[[property]]
+id = "keeps_old"
+page = "Old"
+theorem = "Qe2ba4b5c29b52ea7.Old_ok"
+statement = "Qe2ba4b5c29b52ea7.KeepsOld"
+roots = ["store::journal::should_revoke"]
+
+[[property]]
+id = "revokes_current"
+page = "Current"
+theorem = "Qe2ba4b5c29b52ea7.Current_ok"
+statement = "Qe2ba4b5c29b52ea7.RevokesCurrent"
+roots = ["store::journal::should_revoke"]
