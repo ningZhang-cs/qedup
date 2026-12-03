@@ -3,9 +3,9 @@ name: qedup-verify
 description: Verify a Rust and Lean pull request with qedup, interpret tested properties and reusable evidence, or rerun an individual unit for diagnosis.
 ---
 
-Inspect `qedup bounds [unit] --json` for the external contracts, approved statements and call-site premises. Report a missing evidence reference explicitly. Use the separately labeled historical verification only for diagnosis.
+Start with `qedup verify --base <review-base>` in the candidate checkout. Use its verdict, changed inputs, property outcomes, stage reuse counts and open issues for the handoff.
 
-Run `qedup verify --base <review-base> --json` from the candidate checkout. Use the actual review base. Preserve the candidate identity, scope, coverage delta, stage actions and evidence references from that result.
+Follow the printed run ID when you need evidence. `qedup report --run <id> --property 'unit#property'` reads one stored proof and its premises. `qedup report --run <id> --json` reads the full record without running checks. A replaced record requires identifying the correct evidence before relying on it. Use `qedup bounds [unit]` for a separate inventory of declarations and historical checks.
 
 - Exit 0 means all configured checks passed for that candidate. Exit 1 means a check failed. Exit 2 means verification needs more evidence or a coverage decision. Read `next`, `gaps` and the failing stage output.
 - A coverage change may need an exact approval token. Describe the property or test affected. Use a token only with explicit approval. A removed proof is a change in coverage even when the Rust is unchanged.

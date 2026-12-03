@@ -737,7 +737,7 @@ def verify_pr(
             )
             raise
         save_json(path, {**start, **report, "finished_ns": time.time_ns()})
-        return report
+        return {**report, "started_ns": start["started_ns"]}
 
 
 def last_verification(project):

@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import bounds, review
+from . import bounds, handoff, review
 from .backend import check
 from .core import Problem, Project, lock
 from .discovery import discover, scaffold
@@ -15,8 +15,22 @@ from .skillpack_io import skills
 from .verification import last_verification, verify_pr
 
 
-def display(result):
+def display(result, *, details=False):
+    if result["command"] == "report" and "receipt" in result:
+        receipt = result["receipt"]
+        heading = f"Saved verification  {receipt.get('status')}  run {receipt.get('started_ns')}"
+        if result.get("property"):
+            candidate = receipt.get("candidate", {})
+            heading += f"  candidate {candidate.get('head', 'unknown')[:12]}  workspace {candidate.get('workspace', 'unknown')[:12]}"
+            return "\n".join(
+                [heading, result["property"], *bounds.unit_lines(result["unit"])]
+            )
+        return (
+            heading + "\n" + display({**receipt, "command": "verify"}, details=details)
+        )
     if result["command"] == "verify":
+        if not details:
+            return handoff.render(result)
         lines = [f"{result['status']}  ({result['mode']})"] if "mode" in result else []
         if "candidate" in result:
             lines.append(
@@ -90,11 +104,25 @@ def main(argv=None):
         "affected",
         "check",
         "verify",
+        "report",
         "bounds",
     ):
         sub = cmds.add_parser(name)
         sub.add_argument("--json", action="store_true")
         sub.add_argument("--project", type=Path, default=Path.cwd())
+        if name in ("verify", "report"):
+            sub.add_argument(
+                "--details",
+                action="store_true",
+                help="include individual scopes and stage actions",
+            )
+        if name == "report":
+            sub.add_argument(
+                "--run", type=int, help="require the original verification run ID"
+            )
+            sub.add_argument(
+                "--property", metavar="UNIT#ID", help="read one recorded property"
+            )
         if name in ("init", "explain", "check"):
             sub.add_argument("unit")
         if name == "bounds":
@@ -179,6 +207,29 @@ def main(argv=None):
             rc = {"passed": 0, "failed": 1, "incomplete": 2}[result["status"]]
             if not result["units"]:
                 result["declarations"] = bounds.declarations(project)
+        elif args.cmd == "report":
+            receipt = last_verification(project)
+            if not receipt:
+                raise Problem("no saved verification in this workspace")
+            if args.run is not None and receipt.get("started_ns") != args.run:
+                raise Problem(
+                    "the saved verification has been replaced; requested run is unavailable"
+                )
+            if args.property:
+                unit = handoff.property_report(receipt, args.property)
+                receipt = {
+                    k: receipt[k]
+                    for k in (
+                        "candidate",
+                        "base",
+                        "status",
+                        "started_ns",
+                        "finished_ns",
+                    )
+                    if k in receipt
+                }
+                result.update(property=args.property, unit=unit)
+            result.update(historical=True, receipt=receipt)
         elif args.cmd == "bounds":
             result.update(bounds.query(project, args.unit))
         elif args.cmd == "cache":
@@ -280,5 +331,9 @@ def main(argv=None):
     ) as e:
         result.update(status="error", error=str(e))
         rc = 1
-    print(json.dumps(result, ensure_ascii=False) if args.json else display(result))
+    print(
+        json.dumps(result, ensure_ascii=False)
+        if args.json
+        else display(result, details=getattr(args, "details", False))
+    )
     return rc
