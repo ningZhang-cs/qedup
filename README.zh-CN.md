@@ -22,7 +22,7 @@ qedup init store::journal --dry-run --json
 qedup init store::journal
 qedup explain store::journal --json
 qedup affected --base HEAD --json
-qedup verify --base HEAD --json
+qedup verify --base HEAD
 ```
 
 示例用真实 Rust 测试检查调用方：历史请求保留当前连接，当前请求执行撤销。Lean 审计确认定理来自 Refines，陈述直接引用实际生成的入口与 Spec 中的谓词，并检查所用公理。性质本身能否表达真实产品需求仍需要评审。
@@ -52,11 +52,13 @@ proofs/store/journal/
 以实际评审基线运行以下命令。如果是首次验收干净基线，用 `--base HEAD`。输出会列出实际候选、覆盖变化和每个阶段的执行或复用依据。退出 0 表示已配置检查通过，1 表示失败，2 表示证据不足或覆盖变化需要确认。
 
 ```sh
-qedup verify --base origin/main --json
+qedup verify --base origin/main
 qedup verify --base origin/main --full --json
 qedup cache stats --json
 qedup cache gc --target-mib 1024 --json
 ```
+
+默认显示变更、性质结果、复用阶段和待处理问题。在同一个工作树内，按输出的运行编号执行 `qedup report --run <编号> --property '单元#性质'` 可展开一条性质，`qedup report --run <编号> --json` 可读取完整回执。两种读取都不重新验收。若最新记录已被其他运行替换，编号检查会报错。
 
 用 `--pin` 固定干净提交的验收证据。跨次复用要求可信且不可变的 `QEDUP_ENVIRONMENT_ID`。用 `--workers` 设置并行单元上限，用 `--jobs` 设置单元内部线程，可另给 `--memory-mib` 总预算。跨工作树共享由项目启用。缓存回收默认预览，指定 `--apply` 才执行。
 

@@ -146,7 +146,8 @@ premise = "original transaction"
                     "mode": "incremental",
                     "status": "failed",
                     "units": [unit],
-                }
+                },
+                details=True,
             )
             self.assertIn("keeps_data  checked", text)
             self.assertIn("lost_reply  failed", text)
