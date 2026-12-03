@@ -77,6 +77,11 @@ def main():
         assert (
             len(rows) == 4 and rows["public_replay"]["sites"][0]["status"] == "checked"
         )
+        assert rows["keeps_old"]["scope"][0]["binders"] == []
+        assert (
+            rows["public_replay"]["scope"][0]["declaration"]
+            == rows["public_replay"]["statement"]
+        )
         p = root / "proofs/store/journal/Old.lean"
         original = p.read_text()
         p.write_text(
@@ -142,6 +147,45 @@ def main():
             and rows["public_replay"]["status"] == "blocked"
         )
         assert rows["wired_replay"]["status"] == "checked"
+        git("restore", "--", "src/lib.rs")
+        journal = root / "proofs/store/journal"
+        approved = journal / "Approved.lean"
+        text = (
+            approved.read_text()
+            .replace(
+                "def RevokesCurrent : Prop := ",
+                "/-- Reviewed example with a conditional right conjunct. -/\n"
+                "def RevokesCurrent : Prop := True ∧ (∀ request : Bool, request = false → ",
+            )
+            .replace(
+                "false = Aeneas.Std.Result.ok true",
+                "request = Aeneas.Std.Result.ok true)",
+            )
+        )
+        approved.write_text(text)
+        proof = journal / "Current.lean"
+        proof.write_text(
+            proof.read_text().replace(
+                "  rfl", "  exact ⟨trivial, fun _ h => by subst_vars; rfl⟩"
+            )
+        )
+        gate, _ = verify("review scoped proposition", 2)
+        assert gate["coverage"]["new_assumptions"] == []
+        assert gate["coverage"]["review_groups"]["reviewed_lean"][0]["diff_preview"]
+        _, rows = verify(
+            "audited input and premise",
+            0,
+            "--accept-coverage",
+            gate["coverage"]["token"],
+        )
+        (scope,) = rows["revokes_current"]["scope"]
+        assert "conditional right conjunct" in scope["doc"]
+        assert [(b["role"], b["path"]) for b in scope["binders"]] == [
+            ("input", "statement.right"),
+            ("premise", "statement.right"),
+        ]
+        assert scope["binders"][0]["type"] == "Bool"
+        assert "false" in scope["binders"][1]["type"]
 
 
 if __name__ == "__main__":

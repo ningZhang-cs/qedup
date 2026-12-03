@@ -109,12 +109,35 @@ def record_check(project, unit, status, result=None, error=None):
     save_json(project.cache / "last-unit-check.json", record)
 
 
+def scope_lines(scope):
+    lines = ["    audited scope  " + scope["declaration"]]
+    if scope.get("doc"):
+        lines.append("      author note  " + scope["doc"])
+    if not scope["binders"]:
+        lines.append("      no explicit inputs or premises at this level")
+    for b in scope["binders"]:
+        lines.append(f"      {b['role']}  [{b['path']}] {b['name']} : {b['type']}")
+    return lines
+
+
 def property_lines(properties):
     lines = []
     for row in properties:
         lines.append(f"  {row['id']}  {row['status']}")
         if statement := row.get("statement"):
             lines.append("    statement  " + statement)
+        for contract in row.get("contract_details", []):
+            lines.append(
+                f"    audited contract  {contract['declaration']} : {contract['type']}"
+            )
+            if contract.get("definition"):
+                lines.append("      definition  " + contract["definition"])
+        for boundary in row.get("external_boundaries", []):
+            lines.append(
+                f"    external boundary  {boundary['symbol']} -> {boundary['contract']}"
+            )
+        for scope in row.get("scope", []):
+            lines.extend(scope_lines(scope))
         if actual := row.get("statement_type"):
             lines.append("    approved proposition  " + actual)
         for field, label in (
@@ -133,6 +156,11 @@ def property_lines(properties):
                     site.get("lemma") if field == "evidence" else None
                 )
                 lines.append(f"      {field}  {value or 'missing'}")
+            if site.get("opaque_external"):
+                lines.append(
+                    "      external implementation outside extraction  "
+                    + site["callee"]
+                )
             if site.get("reason"):
                 lines.append("      " + site["reason"])
         if row.get("reason"):

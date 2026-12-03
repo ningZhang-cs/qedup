@@ -12,6 +12,7 @@ import time
 import tomllib
 from pathlib import Path, PurePosixPath
 
+from . import review
 from .core import (
     GIT_INPUTS,
     Problem,
@@ -397,12 +398,12 @@ def _commit_mismatch(project, commit):
     return None
 
 
-def _coverage_delta(old, new, base):
+def _coverage_delta(old, new, base, paths=()):
     before = {v for unit in old.values() for v in unit}
     after = {v for unit in new.values() for v in unit}
     removed, added = sorted(before - after), sorted(after - before)
-    # A newly introduced assumption narrows what the project establishes.
-    assumptions = [
+    # Keep the conservative approval policy independent of diagnostic categories.
+    reviewed_additions = [
         x
         for x in added
         if x.split(" | ", 2)[1]
@@ -417,13 +418,19 @@ def _coverage_delta(old, new, base):
     ]
     token = (
         digest([base, sorted(before), sorted(after)])
-        if removed or assumptions
+        if removed or reviewed_additions
         else None
     )
     return {
         "added": added,
         "removed": removed,
-        "new_assumptions": assumptions,
+        "review_required_additions": reviewed_additions,
+        "new_assumptions": [
+            v
+            for v in reviewed_additions
+            if v.split(" | ", 2)[1] in {"boundary", "property-contracts"}
+        ],
+        "review_groups": review.changes(added, removed, paths, before | after),
         "token": token,
         "policy_token": digest([sorted(before), sorted(after)]) if token else None,
         "migrations": [],
@@ -484,7 +491,11 @@ def _approval(project, base_config, changes, requested):
         return "explicit-token"
     if token and changes["policy_token"] in approved:
         return "base-policy"
-    if token and not changes["new_assumptions"] and trusted == set(changes["removed"]):
+    if (
+        token
+        and not changes["review_required_additions"]
+        and trusted == set(changes["removed"])
+    ):
         return "base-migrations"
     return "required" if token else "unnecessary"
 
@@ -757,7 +768,8 @@ def _verify_locked(
     commit = plan["base"]
     base_config, old = _base_inventory(project, commit)
     current = _inventory(project)
-    delta = _coverage_delta(old, current, commit)
+    delta = _coverage_delta(old, current, commit, plan["changes"])
+    review.add_statement_previews(delta["review_groups"], project, commit)
     delta["approval"] = _approval(project, base_config, delta, accept_coverage)
     delta["definition_inputs_changed"] = [
         name
@@ -797,7 +809,7 @@ def _verify_locked(
             "no candidate verification units; add a unit and its property"
         )
     if delta["approval"] == "required":
-        report["gaps"].append("coverage loss or new assumptions need review")
+        report["gaps"].append("changed coverage or reviewed inputs need approval")
         report["next"] = (
             f"qedup verify --base {shlex.quote(base)} --accept-coverage {delta['token']} --json"
         )

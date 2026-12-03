@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import bounds
+from . import bounds, review
 from .backend import check
 from .core import Problem, Project, lock
 from .discovery import discover, scaffold
@@ -22,10 +22,7 @@ def display(result):
             lines.append(
                 f"base {result['base'][:12]}   candidate {result['candidate']['head'][:12]}"
             )
-        for name in ("removed", "new_assumptions"):
-            lines.extend(
-                f"{name}  {item}" for item in result.get("coverage", {}).get(name, [])
-            )
+        lines.extend(review.lines(result.get("coverage", {}).get("review_groups", {})))
         for unit in result.get("units", []):
             actions = ", ".join(
                 f"{stage['stage']}={stage['action']}" for stage in unit["stages"]
@@ -155,7 +152,7 @@ def main(argv=None):
     pack.add_argument("--install", type=Path, metavar="DIRECTORY")
     pack.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    result = {"schema_version": 1, "command": args.cmd}
+    result = {"schema_version": 2 if args.cmd == "verify" else 1, "command": args.cmd}
     rc = 0
     try:
         if args.cmd == "skills":

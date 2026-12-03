@@ -4,6 +4,7 @@ import re
 from pathlib import PurePosixPath
 
 from .core import Problem, check_id, digest
+from .scope import LEAN_HELPERS, audit_output
 
 IDENT = r"[A-Za-z_][A-Za-z_0-9]*"
 DECL = IDENT + r"(?:\." + IDENT + ")*"
@@ -149,10 +150,16 @@ def audit(module, p, bindings, providers, witnesses=(), local_sites=()):
   unless goal.value.getUsedConstants.contains `{site["caller"]} && goal.value.getUsedConstants.contains `{site["callee"]} do throwError "site goal must mention actual endpoints"
   unless ← liftTermElabM (Meta.isDefEq localProof.type goal.value) do throwError "callsite proof type mismatch"
   unless body.contains `{obligation} && thm.value.getUsedConstants.contains `{lemma} do throwError "main property must require and use the exact site proof" """)
+    declarations = [
+        statement,
+        *(w[0] for w in witnesses),
+        *(s["obligation"] for s in local_sites),
+    ]
     return f"""import Lean
 import {module}.Approved
 import {module}.{p["page"]}
 open Lean Elab Command
+{LEAN_HELPERS}
 example : {statement} := @{theorem}
 run_cmd do
   let env ← getEnv
@@ -169,7 +176,7 @@ run_cmd do
   for ax in axs do
     unless #[``propext, ``Classical.choice, ``Quot.sound].contains ax do throwError "unapproved axiom: {{ax}}"
   let printed ← liftTermElabM <| Meta.ppExpr spec.value
-  logInfo m!"QEDUP_STATEMENT {{printed}}"
+{audit_output(declarations, p.get("contracts", []))}
 """
 
 
@@ -199,6 +206,11 @@ def run(job, uid, cfg, ir, generated, mapping, deps, common, lean_inputs):
         row = dict(
             p,
             sites=sites,
+            external_boundaries=[
+                b
+                for b in cfg.get("boundary", [])
+                if b["contract"] in p.get("contracts", [])
+            ],
             status="blocked",
             direct_calls={k: ir["direct_calls"].get(k, []) for k in p["roots"]},
             root_sources={k: ir["root_sources"].get(k) for k in p["roots"]},
@@ -226,6 +238,7 @@ def run(job, uid, cfg, ir, generated, mapping, deps, common, lean_inputs):
                         status="awaiting_audit",
                         llbc=edge["llbc"],
                         translation=edge["translation"],
+                        opaque_external=s["callee"] in edge["opaque_external"],
                     )
                 else:
                     s["reason"] = (
@@ -271,7 +284,10 @@ def run(job, uid, cfg, ir, generated, mapping, deps, common, lean_inputs):
             row.update(status="failed", reason=str(exc))
             continue
         pages.update(proof["pages"])
-        row["statement_type"] = pages[module + "." + audit_page(pid)]["statement_type"]
+        audit_record = pages[module + "." + audit_page(pid)]
+        row["statement_type"] = audit_record["statement_type"]
+        row["scope"] = audit_record["scope"]
+        row["contract_details"] = audit_record["contract_details"]
         row["theorem_checked"] = True
         for site in sites:
             if site["status"] == "awaiting_audit":

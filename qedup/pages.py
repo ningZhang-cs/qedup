@@ -276,10 +276,13 @@ def check_pages(
                 diagnostic = {}
                 if prop and name == module + "." + audit_name:
                     log = (folder / "lean.log").read_text()
-                    marker = "QEDUP_STATEMENT "
+                    marker = "QEDUP_AUDIT_JSON "
                     if marker not in log:
                         raise Problem("missing approved proposition diagnostic")
-                    diagnostic["statement_type"] = log.split(marker, 1)[1].strip()
+                    payload = json.loads(log.rsplit(marker, 1)[1].splitlines()[0])
+                    diagnostic["statement_type"] = payload["proposition"]
+                    diagnostic["scope"] = payload["scopes"]
+                    diagnostic["contract_details"] = payload["contracts"]
                 return {
                     **diagnostic,
                     "module": name,

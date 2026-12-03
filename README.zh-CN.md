@@ -61,3 +61,5 @@ qedup cache gc --target-mib 1024 --json
 用 `--pin` 固定干净提交的验收证据。跨次复用要求可信且不可变的 `QEDUP_ENVIRONMENT_ID`。用 `--workers` 设置并行单元上限，用 `--jobs` 设置单元内部线程，可另给 `--memory-mib` 总预算。跨工作树共享由项目启用。缓存回收默认预览，指定 `--apply` 才执行。
 
 当前后端支持库模块和直接自由函数入口。业务规格和外部合同前提由项目提供。[后端、证据与资源说明](docs/backend.md) · [中文设计](docs/design.zh-CN.md)。
+
+验收完成后，`qedup bounds` 从已检查的 Lean 命题列出输入、前提及所属合取分支，并展示登记契约的定义。`qedup verify --base <提交> --json` 的 `coverage.review_groups` 将命题、调用点和构建材料的变化分别列出。是否需要审阅以 `coverage.approval` 为准。[报告字段与版本说明](docs/backend.md#pr-verification-and-pinned-evidence)

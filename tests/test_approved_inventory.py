@@ -85,6 +85,42 @@ class ApprovedInventoryTests(unittest.TestCase):
             _approval(self.p, self.policy, delta, delta["token"]), "explicit-token"
         )
 
+    def test_model_edit_is_reviewed_without_inventing_a_new_assumption(self):
+        from qedup.review import add_statement_previews, lines
+
+        self.effects.write_text("def allowed := False\n")
+        delta = self.delta()
+        self.assertEqual(delta["new_assumptions"], [])
+        self.assertEqual(_approval(self.p, self.policy, delta, None), "required")
+        groups = delta["review_groups"]
+        add_statement_previews(groups, self.p, self.base)
+        (row,) = groups["reviewed_lean"]
+        self.assertEqual(row["subject"], "lib/Shared/Effects.lean")
+        self.assertEqual(row["action"], "changed")
+        self.assertNotEqual(row["before"], row["after"])
+        self.assertIn("+def allowed := False", row["diff_preview"])
+        self.assertIn("-def allowed := True", "\n".join(lines(groups)))
+
+    def test_build_and_site_additions_keep_the_original_policy_guard(self):
+        old = {"u": ["u | property | old", "u | approved-source | pack.json aa"]}
+        new = {
+            "u": [
+                "u | property | new",
+                "u | approved-source | pack.json bb",
+                "u | property-contracts | new DB.Result",
+            ]
+        }
+        delta = _coverage_delta(old, new, self.base, ["src/caller.rs"])
+        self.assertEqual(
+            delta["new_assumptions"], ["u | property-contracts | new DB.Result"]
+        )
+        self.assertEqual(len(delta["review_required_additions"]), 3)
+        self.assertEqual(
+            set(delta["review_groups"]),
+            {"coverage", "build_inputs", "declared_contracts", "rust_source_files"},
+        )
+        self.assertEqual(_approval(self.p, self.policy, delta, None), "required")
+
     def test_new_property_in_existing_unit_needs_review(self):
         config = self.unit / "unit.toml"
         config.write_text(
@@ -100,7 +136,10 @@ page = "New"
         )
         delta = self.delta()
         self.assertTrue(
-            any("DifferentPublicStatement" in s for s in delta["new_assumptions"])
+            any(
+                "DifferentPublicStatement" in s
+                for s in delta["review_required_additions"]
+            )
         )
         self.assertEqual(_approval(self.p, self.policy, delta, None), "required")
 
@@ -118,8 +157,12 @@ page = "New"
             '[[property.sites]]\nid="tx"\nsource="src/lib.rs"\npremise="Live transaction"\n'
         )
         delta = self.delta()
-        self.assertTrue(any("property-uses" in s for s in delta["new_assumptions"]))
-        self.assertTrue(any("Live transaction" in s for s in delta["new_assumptions"]))
+        self.assertTrue(
+            any("property-uses" in s for s in delta["review_required_additions"])
+        )
+        self.assertTrue(
+            any("Live transaction" in s for s in delta["review_required_additions"])
+        )
         self.assertEqual(_approval(self.p, self.policy, delta, None), "required")
 
     def test_extractor_and_reviewed_inputs_need_exact_approval(self):
@@ -135,7 +178,7 @@ page = "New"
         self.assertTrue(
             any(
                 "extraction provider export.py" in row
-                for row in self.delta()["new_assumptions"]
+                for row in self.delta()["review_required_additions"]
             )
         )
         self.git("add", ".")
@@ -167,7 +210,9 @@ page = "New"
         self.policy, self.old = _base_inventory(self.p, self.base)
         self.assertIsNone(self.delta()["token"])
         wrapper.write_text("#! /bin/sh\nexit 0")
-        self.assertTrue(any("my-lake" in s for s in self.delta()["new_assumptions"]))
+        self.assertTrue(
+            any("my-lake" in s for s in self.delta()["review_required_additions"])
+        )
 
     def test_failed_sibling_result_is_not_covered_by_incomplete(self):
         # Isolate the PR gate result from page elaboration.

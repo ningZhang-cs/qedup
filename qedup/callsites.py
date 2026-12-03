@@ -85,6 +85,7 @@ def _registered_edges(folder, manifest, project_root):
                     "call site source or generated module differs from captured definition"
                 )
             calls = []
+            external = set()
             todo = [fn["body"]["Structured"]["body"]]
             while todo:
                 node = todo.pop()
@@ -105,17 +106,16 @@ def _registered_edges(folder, manifest, project_root):
                             target = ids[fid]
                             matching_record(ir["translated"], target)
                             name = target["lean_name"]
-                            if (
-                                namespace
-                                and target["is_opaque"]
-                                and not target["is_local"]
-                            ):
-                                name = namespace + "." + name
+                            if target["is_opaque"] and not target["is_local"]:
+                                if namespace:
+                                    name = namespace + "." + name
+                                external.add(name)
                             calls.append(name)
                     todo.extend(node.values())
             edges[caller] = {
                 "source": source,
                 "calls": calls,
+                "opaque_external": sorted(external),
                 "llbc": files[ir_name],
                 "translation": files[registry_name],
             }
