@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .core import Problem, capture, inside, sha, tool
 from .plan import order
+from .properties import audit_page
 
 # qedup owns these namespaces. Never silently resolve one from ambient LEAN_PATH.
 UNIT_MODULE = re.compile(r"^Q[0-9a-f]{16}(?:\.|$)")
@@ -64,7 +65,7 @@ def local_modules(project, imports, sources):
     """Resolve additional user modules via explicit workspace source roots."""
     extra = {}
     for module in sorted(
-        {m for names in imports.values() for m in names} - sources.keys()
+        {m for names in imports.values() for m in names} - set(sources)
     ):
         if UNIT_MODULE.match(module):
             continue
@@ -95,18 +96,42 @@ def local_modules(project, imports, sources):
 
 
 def check_pages(
-    job, module, generated, handwritten, audit, proof, deps, common, lean_inputs
+    job,
+    module,
+    generated,
+    handwritten,
+    audit,
+    proof,
+    deps,
+    common,
+    lean_inputs,
+    *,
+    prop=None,
+    prebuilt=None,
 ):
     project = job.project
     lean, lake_project, libraries, toolchain = lean_tools(project)
+    prebuilt = prebuilt or {}
+    for dep, record in prebuilt.items():
+        rel = Path(*dep.split(".")).with_suffix(".olean")
+        selected = next(
+            (Path(d) / rel for d in libraries if (Path(d) / rel).is_file()), None
+        )
+        if selected is None or selected.resolve() != Path(record["olean"]).resolve():
+            raise Problem("Lake resolves a different prebuilt object for " + dep)
     public = {
         name: info
         for dep in deps
-        for name, info in dep["proof"]["pages"].items()
+        for name, info in dep.get("proof", {}).get("pages", {}).items()
         if name.startswith(project.lean_name(dep["unit"]) + ".")
     }
     source_paths = {module + ".Generated": generated}
-    for page in ["Spec", "Refines", "Counterexamples"]:
+    pages = (
+        ["Approved", prop["page"]] if prop else ["Spec", "Refines", "Counterexamples"]
+    )
+    if prop and (handwritten / "Spec.lean").is_file():
+        pages.insert(0, "Spec")
+    for page in pages:
         path = handwritten / (page + ".lean")
         if path.is_file():
             source_paths[module + "." + page] = path
@@ -118,15 +143,18 @@ def check_pages(
     # be concatenated onto LEAN_PATH. Only validated prerequisite objects enter.
     with tempfile.TemporaryDirectory(dir=job.folder, prefix="imports-") as tmp:
         view = Path(tmp)
-        audit_path = view / "Audit.lean"
+        audit_name = audit_page(prop["id"]) if prop else "Audit"
+        audit_path = view / (audit_name + ".lean")
         audit_path.write_text(audit)
-        source_paths[module + ".Audit"] = audit_path
+        source_paths[module + "." + audit_name] = audit_path
         imports = {}
         pending = source_paths.copy()
         while pending:
             incoming = import_graph(lean, pending, lake_project)
             imports.update(incoming)
-            pending = local_modules(project, incoming, source_paths)
+            pending = local_modules(
+                project, incoming, source_paths.keys() | prebuilt.keys()
+            )
             source_paths.update(pending)
 
         def expose(name, info):
@@ -139,7 +167,8 @@ def check_pages(
                 dest.symlink_to(source)
 
         for name, info in public.items():
-            expose(name, info)
+            if name not in source_paths:
+                expose(name, info)
         graph = {
             m: [d for d in imported if d in imports] for m, imported in imports.items()
         }
@@ -200,9 +229,18 @@ def check_pages(
                 "page source": source_sha,
                 "compiler and libraries": toolchain,
                 "workspace Lean resources": lean_inputs,
+                "registered modules": prebuilt,
                 "imported pages": requirements,
                 "build environment": identity,
             }
+
+            if prop and page == audit_name:
+                key["call site sources"] = {
+                    site["source"]: project.hash_file(
+                        inside(project.root, site["source"])
+                    )
+                    for site in prop.get("sites", [])
+                }
 
             def compile_one(
                 folder,
@@ -235,7 +273,15 @@ def check_pages(
                 }
                 if relative.with_suffix(".olean").as_posix() not in artifacts:
                     raise Problem("Lean produced no object for " + name)
+                diagnostic = {}
+                if prop and name == module + "." + audit_name:
+                    log = (folder / "lean.log").read_text()
+                    marker = "QEDUP_STATEMENT "
+                    if marker not in log:
+                        raise Problem("missing approved proposition diagnostic")
+                    diagnostic["statement_type"] = log.split(marker, 1)[1].strip()
                 return {
+                    **diagnostic,
                     "module": name,
                     "imports": imports[name],
                     "artifacts": artifacts,
@@ -248,12 +294,13 @@ def check_pages(
                 else "dependency-" + project.lean_name(name)
             )
             folder, detail = job.stage(stage, key, compile_one, portable=portable)
-            info = {**detail, "key": job.stages[-1]["key"], "directory": str(folder)}
+            key = next(s["key"] for s in reversed(job.stages) if s["stage"] == stage)
+            info = {**detail, "key": key, "directory": str(folder)}
             records[name] = info
             expose(name, info)
         return {
             "theorem": proof["theorem"],
-            "spec": proof["spec"],
+            "spec": proof.get("spec", proof.get("statement")),
             "checked_pages": [
                 n.removeprefix(module + ".")
                 for n in records

@@ -3,6 +3,8 @@ name: qedup-verify
 description: Verify a Rust and Lean pull request with qedup, interpret tested properties and reusable evidence, or rerun an individual unit for diagnosis.
 ---
 
+Inspect `qedup bounds [unit] --json` for the external contracts, approved statements and call-site premises. Report a missing evidence reference explicitly. Use the separately labeled historical verification only for diagnosis.
+
 Run `qedup verify --base <review-base> --json` from the candidate checkout. Use the actual review base. Preserve the candidate identity, scope, coverage delta, stage actions and evidence references from that result.
 
 - Exit 0 means all configured checks passed for that candidate. Exit 1 means a check failed. Exit 2 means verification needs more evidence or a coverage decision. Read `next`, `gaps` and the failing stage output.

@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import properties
 from .core import (
     Problem,
     capture,
@@ -44,6 +45,7 @@ class Job:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.reuse = cacheable
         self.stages = []
+        self.completed = {}
 
     def command(self, argv, cwd, log, env=None):
         with log.open("wb") as f:
@@ -64,6 +66,13 @@ class Job:
 
     def stage(self, name, inputs, run, *, portable=False):
         key = digest([name, inputs])
+        if self.project.pending is not None and key in self.completed:
+            folder, detail, files = self.completed[key]
+            if all(
+                (folder / p).is_file() and sha(folder / p) == h
+                for p, h in files.items()
+            ):
+                return folder, detail
         folder = self.folder / name
         receipt = folder / "receipt.json"
         explain = (
@@ -107,6 +116,7 @@ class Job:
                             "reason": "inputs and stored outputs match",
                         }
                     )
+                    self.completed[key] = (folder, old["detail"], old["files"])
                     return folder, old["detail"]
             except (KeyError, ValueError, OSError):
                 pass
@@ -117,20 +127,34 @@ class Job:
         folder.mkdir()
         start = time.monotonic()
         action = "run"
-        if portable and self.reuse:
-            from .resources import shared_enabled, shared_stage
+        try:
+            if portable and self.reuse:
+                from .resources import shared_enabled, shared_stage
 
-            if shared_enabled(self.project):
-                detail, hit, producer = shared_stage(self.project, key, folder, run)
-                if hit:
-                    action, explain = (
-                        "reuse",
-                        "verified shared artifact: " + str(producer),
-                    )
+                if shared_enabled(self.project):
+                    detail, hit, producer = shared_stage(self.project, key, folder, run)
+                    if hit:
+                        action, explain = (
+                            "reuse",
+                            "verified shared artifact: " + str(producer),
+                        )
+                else:
+                    detail = run(folder)
             else:
                 detail = run(folder)
-        else:
-            detail = run(folder)
+        except (Problem, OSError) as exc:
+            self.stages.append(
+                {
+                    "stage": name,
+                    "action": "run",
+                    "status": "failed",
+                    "key": key,
+                    "reason": str(exc),
+                    "elapsed_s": round(time.monotonic() - start, 3),
+                    "directory": str(folder),
+                }
+            )
+            raise
         files = {
             f.relative_to(folder).as_posix(): sha(f)
             for f in sorted(folder.rglob("*"))
@@ -152,7 +176,64 @@ class Job:
                 "reason": explain,
             }
         )
+        self.completed[key] = (folder, detail, files)
         return folder, detail
+
+
+def inspect_ir(p, pkg, out, roots, boundaries):
+    ir = json.loads(out.read_bytes())
+    if ir.get("has_errors") is not False:
+        raise Problem("Charon did not produce an error-free LLBC")
+    symbols = {}
+    sources = {}
+    for fn in ir["translated"]["fun_decls"]:
+        if not fn:
+            continue
+        meta = fn["item_meta"]
+        parts = meta["name"]
+        if all("Ident" in x and x["Ident"][1] == 0 for x in parts):
+            name = "::".join(x["Ident"][0] for x in parts)
+            symbols[name] = meta["opacity"]
+            if name in roots and meta["is_local"]:
+                span = meta["span"].get("Untagged", {}).get("data", {})
+                fid = span.get("file_id")
+                entry = next(
+                    (v for v in ir["translated"]["files"] if v and v["id"] == fid), {}
+                )
+                filename = entry.get("name", {}).get("Local")
+                if filename:
+                    matches = set()
+                    for base_dir in {p.root, Path(pkg["manifest_path"]).parent}:
+                        actual = (base_dir / filename).resolve()
+                        if (
+                            actual.is_relative_to(p.root)
+                            and actual.is_file()
+                            and entry.get("contents") == actual.read_text()
+                        ):
+                            matches.add(actual.relative_to(p.root).as_posix())
+                    if len(matches) == 1:
+                        sources[name] = matches.pop()
+            if (
+                meta["is_local"]
+                and meta["opacity"] == "Opaque"
+                and name not in boundaries
+            ):
+                raise Problem("unreviewed opaque local function: " + name)
+        elif meta["is_local"] and meta["opacity"] == "Opaque":
+            raise Problem("unsupported opaque impl item in LLBC")
+    for root in roots:
+        if symbols.get(root) != "Transparent":
+            raise Problem("root missing or opaque in compiled LLBC: " + root)
+    for symbol in boundaries:
+        if symbols.get(symbol) not in {"Opaque", "Foreign"}:
+            raise Problem("declared boundary was not observed as opaque: " + symbol)
+    return {
+        "roots": roots,
+        "root_sources": sources,
+        "direct_calls": properties.direct_calls(ir, roots),
+        "boundaries": boundaries,
+        "llbc_sha256": sha(out),
+    }
 
 
 def extract(job, pkg, roots, boundaries, tools, base, env):
@@ -181,33 +262,7 @@ def extract(job, pkg, roots, boundaries, tools, base, env):
             ]
         )
         job.command(argv, Path(pkg["manifest_path"]).parent, folder / "charon.log", env)
-        ir = json.loads(out.read_bytes())
-        if ir.get("has_errors") is not False:
-            raise Problem("Charon did not produce an error-free LLBC")
-        symbols = {}
-        for fn in ir["translated"]["fun_decls"]:
-            if not fn:
-                continue
-            meta = fn["item_meta"]
-            parts = meta["name"]
-            if all("Ident" in x and x["Ident"][1] == 0 for x in parts):
-                name = "::".join(x["Ident"][0] for x in parts)
-                symbols[name] = meta["opacity"]
-                if (
-                    meta["is_local"]
-                    and meta["opacity"] == "Opaque"
-                    and name not in boundaries
-                ):
-                    raise Problem("unreviewed opaque local function: " + name)
-            elif meta["is_local"] and meta["opacity"] == "Opaque":
-                raise Problem("unsupported opaque impl item in LLBC")
-        for root in roots:
-            if symbols.get(root) != "Transparent":
-                raise Problem("root missing or opaque in compiled LLBC: " + root)
-        for symbol in boundaries:
-            if symbols.get(symbol) not in {"Opaque", "Foreign"}:
-                raise Problem("declared boundary was not observed as opaque: " + symbol)
-        return {"roots": roots, "boundaries": boundaries, "llbc_sha256": sha(out)}
+        return inspect_ir(p, pkg, out, roots, boundaries)
 
     return job.stage(
         "extract",
@@ -357,10 +412,40 @@ def native_tests(job, cfg, common, build_inputs, env):
 
 
 def verify(project, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_results):
-    module = project.lean_name(uid)
     job = Job(project, uid, bool(common["environment_id"]) and not project.full)
+    try:
+        return verify_unit(
+            job, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_results
+        )
+    except (Problem, OSError) as exc:
+        if not cfg.get("property"):
+            raise
+        return {
+            "unit": uid,
+            "status": "failed",
+            "stages": job.stages,
+            "properties": [
+                {
+                    **p,
+                    "status": "blocked",
+                    "sites": [{**s, "status": "unproved"} for s in p.get("sites", [])],
+                    "reason": str(exc),
+                }
+                for p in cfg["property"]
+            ],
+            "gaps": [str(exc)],
+        }
+
+
+def verify_unit(
+    job, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_results
+):
+    project = job.project
+    module = project.lean_name(uid)
     handwritten = project.unitdir(uid)
     roots = strings(cfg.get("extract", {}).get("roots", []), SYMBOL, "extraction roots")
+    if cfg.get("property"):
+        roots = sorted(set(roots).union(*(p["roots"] for p in cfg["property"])))
     boundaries = {b["symbol"]: b["contract"] for b in cfg.get("boundary", [])}
     strings(list(boundaries), SYMBOL, "boundary symbols")
     expected = [library(pkg)["name"].replace("-", "_"), *uid.split("::")[1:]]
@@ -369,6 +454,11 @@ def verify(project, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_r
             raise Problem(f"{root} is outside the Rust module for {uid}")
     if len(boundaries) != len(cfg.get("boundary", [])):
         raise Problem("duplicate boundary symbol")
+    for prop in cfg.get("property", []):
+        if set(boundaries.values()) - set(prop.get("contracts", [])):
+            raise Problem(
+                "each named property must disclose all opaque boundary contracts in the shared extraction"
+            )
     native_tests(job, cfg, common, build_inputs, env)
     if not roots:
         return {
@@ -385,34 +475,62 @@ def verify(project, uid, cfg, pkg, build_inputs, lean_inputs, common, env, dep_r
     for name, expected_pin in project.cfg.get("pins", {}).items():
         if tool_ids.get(name) != expected_pin:
             raise Problem(f"tool digest mismatch or unsupported pin: {name}")
-    folder, ir = extract(
-        job,
-        pkg,
-        roots,
-        boundaries,
-        tools,
-        [
+    if provider := cfg.get("extract", {}).get("provider"):
+        from .provider import registered
+
+        translated, ir, mapping = registered(
+            job,
+            pkg,
+            provider,
+            cfg["extract"].get("provider_inputs", []),
+            roots,
+            boundaries,
             common,
+            tool_ids,
             build_inputs[pkg["name"]],
-            tool_ids["charon"],
-            tool_ids.get("charon-driver"),
-        ],
-        env,
-    )
-    translated, mapping = translate(
-        job,
-        tools["aeneas"],
-        folder / "Generated.llbc",
-        module,
-        {
-            "engine": common["engine"],
-            "environment id": common["environment_id"],
-            "translator digest": tool_ids["aeneas"],
-            "translator path": tools["aeneas"],
-            "env": translation_env(),
-        },
-        roots,
-    )
+            env,
+        )
+    else:
+        folder, ir = extract(
+            job,
+            pkg,
+            roots,
+            boundaries,
+            tools,
+            [
+                common,
+                build_inputs[pkg["name"]],
+                tool_ids["charon"],
+                tool_ids.get("charon-driver"),
+            ],
+            env,
+        )
+        translated, mapping = translate(
+            job,
+            tools["aeneas"],
+            folder / "Generated.llbc",
+            module,
+            {
+                "engine": common["engine"],
+                "environment id": common["environment_id"],
+                "translator digest": tool_ids["aeneas"],
+                "translator path": tools["aeneas"],
+                "env": translation_env(),
+            },
+            roots,
+        )
+    if cfg.get("property"):
+        return properties.run(
+            job,
+            uid,
+            cfg,
+            ir,
+            translated / "Generated.lean",
+            mapping,
+            dep_results,
+            common,
+            lean_inputs,
+        )
     proof = cfg.get("proof", {})
     if not proof.get("theorem") or not proof.get("spec"):
         return {
@@ -539,11 +657,19 @@ def check_many(project, uids, jobs=1, *, full=False, workers=1, memory_mib=None)
         and any((project.root / n).is_relative_to(root) for root in source_roots)
     }
     project.lean_sources = {n for n in (inputs | proof_inputs) if n.endswith(".lean")}
+    configs = {name: unit_config(project, name) for name in graph}
+    named_pages = {
+        (project.unitdir(unit) / filename).relative_to(project.root).as_posix()
+        for unit, config in configs.items()
+        for prop in config.get("property", [])
+        for filename in (prop["page"] + ".lean", "Approved.lean")
+    }
     lean_inputs = digest(
         {
             n: h
             for n, h in (inputs | proof_inputs).items()
             if n not in managed_sources
+            and n not in named_pages
             and (
                 (n.endswith(".lean") and not n.startswith(proof_prefix))
                 or (
@@ -562,12 +688,11 @@ def check_many(project, uids, jobs=1, *, full=False, workers=1, memory_mib=None)
     )
     project.full = full
 
-    configs = {name: unit_config(project, name) for name in sequence}
     needed = {name.split("::")[0] for name in sequence}
     needed.update(
         cargo_test_target(t["target"])[0]
-        for cfg in configs.values()
-        for t in cfg.get("test", [])
+        for n in sequence
+        for t in configs[n].get("test", [])
     )
     if missing := needed - pkgs.keys():
         raise Problem(f"unavailable Cargo workspace package: {sorted(missing)}")
@@ -636,7 +761,11 @@ def check_many(project, uids, jobs=1, *, full=False, workers=1, memory_mib=None)
         "budget": budget,
         "status": "checked"
         if all(r["status"] == "checked" for r in results.values())
-        else "incomplete",
+        else (
+            "failed"
+            if any(r["status"] == "failed" for r in results.values())
+            else "incomplete"
+        ),
         "units": list(results.values()),
         "provenance": {
             "head": capture(["git", "rev-parse", "HEAD"], project.root)

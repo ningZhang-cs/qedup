@@ -5,6 +5,7 @@ import re
 import tomllib
 from pathlib import PurePosixPath
 
+from . import properties
 from .core import GIT_INPUTS, Problem, capture, check_id, read_toml
 from .discovery import packages
 from .inputs import Inputs
@@ -26,8 +27,8 @@ def cargo_test_target(target):
 def unit_config(project, uid):
     cfg = read_toml(project.unitdir(uid) / "unit.toml")
     for table, allowed in (
-        (cfg, {"requires", "extract", "proof", "boundary", "test"}),
-        (cfg.get("extract", {}), {"roots"}),
+        (cfg, {"requires", "extract", "proof", "boundary", "test", "property"}),
+        (cfg.get("extract", {}), {"roots", "provider", "provider_inputs"}),
         (cfg.get("proof", {}), {"spec", "theorem"}),
         *((b, {"symbol", "contract"}) for b in cfg.get("boundary", [])),
         *((t, {"target", "case"}) for t in cfg.get("test", [])),
@@ -39,6 +40,7 @@ def unit_config(project, uid):
         raise Problem(f"{uid}: requires must be an array")
     for dep in requires:
         check_id(dep)
+    properties.validate(cfg)
     return cfg
 
 
@@ -47,7 +49,14 @@ def unit_graph(project):
     by_module = {project.lean_name(u): u for u in units}
     graph = {}
     for uid in units:
-        deps = set(unit_config(project, uid).get("requires", []))
+        cfg = unit_config(project, uid)
+        deps = set(cfg.get("requires", []))
+        for row in cfg.get("property", []):
+            deps.update(
+                properties.ref(r)[0]
+                for r in properties.references(row)
+                if properties.ref(r)[0] != uid
+            )
         for path in project.unitdir(uid).glob("*.lean"):
             # Recognize generated unit namespace references, including indirect
             # import forms; extra edges from comments cost only a recheck.

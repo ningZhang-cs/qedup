@@ -41,6 +41,12 @@ proofs/store/journal/
 
 运行 `qedup skills --install /path/to/skills` 可把查询、生成、影响规划、执行验收四个技能安装到指定目录。若同名技能内容不同，会报告冲突并保留原文件。
 
+## 查看前提和调用点
+
+运行 `qedup bounds` 可以查看整仓声明，用 `qedup bounds store::journal --json` 查看一个单元。每条性质都会列出批准的 Lean 命题、Rust 入口、外部合同、依赖性质和调用点前提。尚未提供证明引用的调用点标为缺少证据。历史结果附有当时的候选与状态，使用 `verify` 或 `check` 可以取得本次验收结果。
+
+同一单元可以声明多条 `[[property]]`，各有自己的证明页面，共用 `Approved.lean`。评审时检查完整命题和依赖定义。候选证明增加前提后，仍须能证明原来批准的命题。[多性质与跨模块示例](examples/properties) · [边界和验收规则](docs/backend.md#named-properties-and-bounds)
+
 ## 验收一个 PR
 
 以实际评审基线运行以下命令。如果是首次验收干净基线，用 `--base HEAD`。输出会列出实际候选、覆盖变化和每个阶段的执行或复用依据。退出 0 表示已配置检查通过，1 表示失败，2 表示证据不足或覆盖变化需要确认。
