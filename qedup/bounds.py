@@ -12,7 +12,7 @@ def site_declaration(site):
     missing = [
         key
         for key in ("caller", "callee", "obligation", "evidence")
-        if not site.get(key)
+        if not (site.get(key) or (key == "evidence" and site.get("lemma")))
     ]
     if not missing:
         return {**site, "status": "declared"}
@@ -129,7 +129,10 @@ def property_lines(properties):
             )
             lines.append("      premise  " + site["premise"])
             for field in ("caller", "callee", "obligation", "evidence"):
-                lines.append(f"      {field}  {site.get(field) or 'missing'}")
+                value = site.get(field) or (
+                    site.get("lemma") if field == "evidence" else None
+                )
+                lines.append(f"      {field}  {value or 'missing'}")
             if site.get("reason"):
                 lines.append("      " + site["reason"])
         if row.get("reason"):
