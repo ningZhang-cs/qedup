@@ -5,6 +5,7 @@ import re
 import sys
 from pathlib import Path
 
+from .callsites import registered_edges
 from .core import Problem, inside, sha
 
 
@@ -75,6 +76,7 @@ def registered(
         ir = inspect_ir(project, pkg, folder / "Generated.llbc", roots, boundaries)
         return {
             "ir": ir,
+            "call_views": registered_edges(folder, manifest, project.root),
             "bindings": bindings,
             "prebuilt": prebuilt,
             "generated_sha256": sha(folder / "Generated.lean"),

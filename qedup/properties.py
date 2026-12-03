@@ -81,6 +81,7 @@ def validate(cfg):
                     "premise",
                     "evidence",
                     "obligation",
+                    "lemma",
                     "caller",
                     "callee",
                 }
@@ -100,16 +101,29 @@ def validate(cfg):
                 raise Problem(
                     f"invalid call site source, premise or duplicate id: {sid}"
                 )
+            if "lemma" in site:
+                if (
+                    "evidence" in site
+                    or not {"obligation", "caller", "callee"} <= site.keys()
+                ):
+                    raise Problem(
+                        "local call-site lemma requires one registered edge and a complete obligation"
+                    )
+                name(site["lemma"], DECL, "local call-site lemma")
             for field in ("caller", "callee", "obligation"):
                 if field in site:
-                    name(site[field], DECL if field == "obligation" else SYMBOL, field)
+                    name(
+                        site[field],
+                        DECL if field == "obligation" or "lemma" in site else SYMBOL,
+                        field,
+                    )
             site_ids.add(sid)
         for dep in references(p):
             ref(dep)
     return rows
 
 
-def audit(module, p, bindings, providers, witnesses=()):
+def audit(module, p, bindings, providers, witnesses=(), local_sites=()):
     statement, theorem = p["statement"], p["theorem"]
     checks = []
     for n in [*(bindings[s] for s in p["roots"]), *p.get("contracts", [])]:
@@ -126,6 +140,15 @@ def audit(module, p, bindings, providers, witnesses=()):
   unless obligation.type.isProp && env.getModuleIdxFor? `{obligation} == env.getModuleIdx? `{module}.Approved do throwError "site obligation must be a Prop in Approved"
   let some (.thmInfo provider) := env.find? `{provider} | throwError "missing provider theorem"
   unless ← liftTermElabM (Meta.isDefEq provider.type obligation.value) do throwError "site evidence has wrong type for {obligation}" """)
+    for site in local_sites:
+        lemma, obligation = site["lemma"], site["obligation"]
+        witnessed.append(f"""  let some (.thmInfo localProof) := env.find? `{lemma} | throwError "missing local site proof"
+  unless env.getModuleIdxFor? `{lemma} == env.getModuleIdx? `{module}.{p["page"]} do throwError "site proof must come from selected proof page"
+  let some (.defnInfo goal) := env.find? `{obligation} | throwError "missing approved site goal"
+  unless goal.type.isProp && env.getModuleIdxFor? `{obligation} == env.getModuleIdx? `{module}.Approved do throwError "site goal must come from Approved"
+  unless goal.value.getUsedConstants.contains `{site["caller"]} && goal.value.getUsedConstants.contains `{site["callee"]} do throwError "site goal must mention actual endpoints"
+  unless ← liftTermElabM (Meta.isDefEq localProof.type goal.value) do throwError "callsite proof type mismatch"
+  unless body.contains `{obligation} && thm.value.getUsedConstants.contains `{lemma} do throwError "main property must require and use the exact site proof" """)
     return f"""import Lean
 import {module}.Approved
 import {module}.{p["page"]}
@@ -191,7 +214,24 @@ def run(job, uid, cfg, ir, generated, mapping, deps, common, lean_inputs):
             row["reason"] = "unverified prerequisite: " + ", ".join(missing)
             continue
         witnesses = []
+        local_sites = []
         for s in sites:
+            if s.get("lemma"):
+                edge = mapping.get("call_views", {}).get(s["caller"], {})
+                if edge.get("source") == s["source"] and edge.get("calls") == [
+                    s["callee"]
+                ]:
+                    local_sites.append(s)
+                    s.update(
+                        status="awaiting_audit",
+                        llbc=edge["llbc"],
+                        translation=edge["translation"],
+                    )
+                else:
+                    s["reason"] = (
+                        "original registered body must directly call the expected callee exactly once"
+                    )
+                continue
             witness = providers.get(s.get("evidence"))
             caller = s.get("caller")
             if (
@@ -217,7 +257,7 @@ def run(job, uid, cfg, ir, generated, mapping, deps, common, lean_inputs):
                 module,
                 generated,
                 project.unitdir(uid),
-                audit(module, p, mapping["bindings"], used, witnesses),
+                audit(module, p, mapping["bindings"], used, witnesses, local_sites),
                 p,
                 available,
                 common,
