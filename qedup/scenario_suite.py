@@ -44,6 +44,7 @@ def checks(cases):
     for i, (_, case) in enumerate(cases):
         prop = f"({case['proposition']})"
         pages.append(f"""
+set_option linter.unusedTactic false in
 example : {prop} ∨ ¬ {prop} := by
   first
   | have h : {prop} := by decide
