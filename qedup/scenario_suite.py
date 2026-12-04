@@ -1,4 +1,4 @@
-"""Compare a reviewed finite suite against two self-contained Lean fragments."""
+"""Compare a reviewed finite suite against two versions of a Lean contract."""
 
 import hashlib
 import os
@@ -56,14 +56,14 @@ example : {prop} ∨ ¬ {prop} := by
     return "".join(pages)
 
 
-def run_lean(command, path, program, cases):
+def run_lean(command, path, program, cases, *, project=None):
     path.write_bytes(program)
     env = os.environ.copy()
     for key in ("LEAN_PATH", "LEAN_SRC_PATH"):
         env.pop(key, None)
     run = subprocess.run(
-        [*command, "-DwarningAsError=true", path.name],
-        cwd=path.parent,
+        [*command, "-DwarningAsError=true", str(path) if project else path.name],
+        cwd=project or path.parent,
         check=False,
         env=env,
         capture_output=True,
@@ -92,7 +92,7 @@ def run_lean(command, path, program, cases):
     }
 
 
-def run_suite(project, contract, suite_path, base):
+def run_suite(project, contract, suite_path, base, baseline_project=None):
     commit = (
         capture(
             ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
@@ -117,28 +117,32 @@ def run_suite(project, contract, suite_path, base):
     suite_path = local_path(suite_path)
     suite_data = reviewed(suite_path)
     config = tomllib.loads(suite_data.decode())
-    if set(config) != {
+    fragment_fields = {
         "contract",
         "source",
         "declaration",
         "harness",
         "lean_toolchain",
         "scenarios",
-    }:
+    }
+    module_fields = {
+        "contract",
+        "source",
+        "module",
+        "build_script",
+        "proofs",
+        "scenarios",
+    }
+    module_mode = set(config) == module_fields
+    if not module_mode and set(config) != fragment_fields:
         raise Problem("invalid scenario suite fields")
+    if module_mode != (baseline_project is not None):
+        raise Problem(
+            "a module scenario suite requires a separate --baseline-project checkout"
+        )
     if config["contract"] != contract:
         raise Problem(f"scenario suite must declare {contract}")
     source = local_path(config["source"])
-    harness_path = local_path(config["harness"])
-    declaration, version = config["declaration"], config["lean_toolchain"]
-    if not isinstance(declaration, str) or not re.fullmatch(
-        r"[A-Za-z_]\w*", declaration
-    ):
-        raise Problem("expected an unqualified Lean scenario definition name")
-    if not isinstance(version, str) or not re.fullmatch(
-        r"leanprover/lean4:v\d+\.\d+\.\d+(?:-rc\d+)?", version
-    ):
-        raise Problem("expected a pinned Lean release for the scenario suite")
     rows = config["scenarios"]
     if not isinstance(rows, dict) or not rows:
         raise Problem("scenario suite requires at least one case")
@@ -153,6 +157,54 @@ def run_suite(project, contract, suite_path, base):
         ):
             raise Problem(f"invalid scenario suite case: {key}")
     cases = sorted(rows.items())
+    baseline, candidate = original(source), current(source)
+    verification = checks(cases)
+    common = {
+        "base": commit,
+        "source": source,
+        "source_sha256": {"baseline": sha(baseline), "candidate": sha(candidate)},
+        "suite": suite_path,
+        "suite_sha256": sha(suite_data),
+    }
+    if module_mode:
+        build_script = local_path(config["build_script"])
+        pinned = {
+            path: reviewed(path)
+            for path in (
+                build_script,
+                "lean-toolchain",
+                "lakefile.toml",
+                "lake-manifest.json",
+            )
+        }
+        result = run_module_suite(
+            project,
+            baseline_project,
+            source,
+            baseline,
+            candidate,
+            commit,
+            config,
+            pinned,
+            verification,
+            cases,
+        )
+        if current(suite_path) != suite_data or any(
+            current(p) != raw for p, raw in pinned.items()
+        ):
+            raise Problem("scenario suite inputs changed during comparison")
+        return {**common, **result}
+
+    harness_path = local_path(config["harness"])
+    declaration, version = config["declaration"], config["lean_toolchain"]
+    if not isinstance(declaration, str) or not re.fullmatch(
+        r"[A-Za-z_]\w*", declaration
+    ):
+        raise Problem("expected an unqualified Lean scenario definition name")
+    if not isinstance(version, str) or not re.fullmatch(
+        r"leanprover/lean4:v\d+\.\d+\.\d+(?:-rc\d+)?", version
+    ):
+        raise Problem("expected a pinned Lean release for the scenario suite")
     harness = reviewed(harness_path)
     marker = b"-- qedup:contract"
     harness_lines = harness.splitlines(keepends=True)
@@ -164,10 +216,8 @@ def run_suite(project, contract, suite_path, base):
     insertion = locations[0]
     before_region = b"".join(harness_lines[:insertion])
     after_region = b"".join(harness_lines[insertion + 1 :])
-    baseline, candidate = original(source), current(source)
     old_region = contract_region(baseline, declaration)
     new_region = contract_region(candidate, declaration)
-    verification = checks(cases)
     command = [tool(project.cfg, "lean"), "+" + version]
 
     with tempfile.TemporaryDirectory(prefix="qedup-scenarios-") as directory:
@@ -194,14 +244,114 @@ def run_suite(project, contract, suite_path, base):
     return {
         **result,
         "scope": "Lean-checked finite scenarios on a marked contract fragment",
-        "base": commit,
-        "source": source,
-        "source_sha256": {"baseline": sha(baseline), "candidate": sha(candidate)},
+        **common,
         "contract_region_changed": old_region != new_region,
-        "suite": suite_path,
-        "suite_sha256": sha(suite_data),
         "harness_sha256": sha(harness),
         "lean_toolchain": version,
+        "baseline_scenarios": before,
+        "candidate_scenarios": after,
+    }
+
+
+def run_module_suite(
+    project,
+    baseline_root,
+    source,
+    baseline,
+    candidate,
+    commit,
+    config,
+    pinned,
+    verification,
+    cases,
+):
+    module = config["module"]
+    if (
+        not isinstance(module, str)
+        or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", module)
+        or source != module.replace(".", "/") + ".lean"
+    ):
+        raise Problem(
+            "module suite requires a matching project-root Lean module and source"
+        )
+    proofs = config["proofs"]
+    if not isinstance(proofs, dict) or not proofs:
+        raise Problem("module suite requires registered proof pages")
+    for prop, path in proofs.items():
+        if not prop.strip() or not local_path(path).endswith(".lean"):
+            raise Problem("invalid module suite proof registration")
+        if not inside(project.root, path).is_file():
+            raise Problem(f"registered proof page missing: {path}")
+
+    baseline_root = baseline_root.resolve()
+
+    def git(*args):
+        return capture(["git", *args], baseline_root).decode().strip()
+
+    if (
+        baseline_root == project.root
+        or git("rev-parse", "--show-toplevel") != str(baseline_root)
+        or git("rev-parse", "HEAD") != commit
+        or git("status", "--porcelain")
+    ):
+        raise Problem("expected a separate clean checkout at the exact Git baseline")
+    if any(
+        inside(baseline_root, path).read_bytes() != raw
+        for path, raw in {source: baseline, **pinned}.items()
+    ):
+        raise Problem(
+            "module scenario baseline inputs do not match the reviewed commit"
+        )
+
+    # This pilot mode has an explicit one-file impact boundary. A wider diff
+    # needs the project's regular proof discovery and review.
+    def check_candidate_scope():
+        changed = capture(
+            ["git", "diff", "--no-renames", "--name-only", "-z", commit, "--"],
+            project.root,
+        ).split(b"\0")
+        untracked = capture(
+            ["git", "ls-files", "-z", "--others", "--exclude-standard"], project.root
+        )
+        if set(changed) - {b"", os.fsencode(source)} or untracked:
+            raise Problem("module scenario suite requires a contract-only diff")
+
+    check_candidate_scope()
+
+    program = (f"import {module}\n" + verification).encode()
+    lake = [tool(project.cfg, "lake"), "env", "lean"]
+    observations = []
+    with tempfile.TemporaryDirectory(prefix="qedup-module-scenarios-") as directory:
+        for label, root in (("Baseline", baseline_root), ("Candidate", project.root)):
+            try:
+                capture(["bash", config["build_script"], module], root)
+            except Problem as exc:
+                raise Problem(f"{label} module build failed: {exc}") from exc
+            observations.append(
+                run_lean(
+                    lake,
+                    Path(directory) / f"{label}.lean",
+                    program,
+                    cases,
+                    project=root,
+                )
+            )
+    check_candidate_scope()
+    if (
+        git("status", "--porcelain")
+        or inside(project.root, source).read_bytes() != candidate
+    ):
+        raise Problem("module scenario sources changed during Lean comparison")
+    before, after = observations
+    return {
+        **compare_scenarios(before, after, sha(baseline), sha(candidate)),
+        "scope": "Lean-checked finite scenarios importing the project module",
+        "lean_module": module,
+        "lean_toolchain": pinned["lean-toolchain"].decode().strip(),
+        "build_script": config["build_script"],
+        "program_sha256": sha(program),
+        "contract_region_changed": baseline != candidate,
+        "registered_proofs": proofs,
         "baseline_scenarios": before,
         "candidate_scenarios": after,
     }

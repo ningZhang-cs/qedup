@@ -61,6 +61,7 @@ def query(
     cases=None,
     scenario_suite=None,
     base=None,
+    baseline_project=None,
 ):
     if bool(call_index) != bool(callee) or ((call_index or cases) and not contract):
         raise Problem(
@@ -72,6 +73,8 @@ def query(
         raise Problem(
             "--scenario-suite requires --base and --contract and cannot be combined with --cases"
         )
+    if baseline_project and (not scenario_suite or selected or call_index):
+        raise Problem("--baseline-project requires a project module scenario suite")
     rows = declarations(project, selected)
     path = project.cache / "last-unit-check.json"
     previous_check = json.loads(path.read_bytes()) if path.is_file() else None
@@ -81,28 +84,45 @@ def query(
         "historical_check": historical(previous_check, selected),
     }
     if contract:
-        dependents = contract_dependents(
-            declarations(project) if selected else rows, contract
-        )
+        if baseline_project:
+            comparison = run_suite(
+                project, contract, scenario_suite, base, baseline_project
+            )
+            dependents = [
+                {"property": prop, "relation": "registered", "sites": [], "page": page}
+                for prop, page in sorted(comparison["registered_proofs"].items())
+            ]
+        else:
+            dependents = contract_dependents(
+                declarations(project) if selected else rows, contract
+            )
+            if scenario_suite:
+                comparison = run_suite(project, contract, scenario_suite, base)
+            elif cases:
+                comparison = scenario_delta(contract, cases)
+            else:
+                comparison = None
         if not dependents:
             raise Problem(f"no declared dependents for contract: {contract}")
         reverse = {"contract": contract, "dependents": dependents}
         if call_index:
             reverse["call_index"] = probe_calls(project, call_index, callee, dependents)
-        if cases or scenario_suite:
-            changes = (
-                run_suite(project, contract, scenario_suite, base)
-                if scenario_suite
-                else scenario_delta(contract, cases)
-            )
-            changed = changes.get("contract_region_changed") or any(
-                changes[key]
+        if comparison is not None:
+            changed = comparison.get("contract_region_changed") or any(
+                comparison[key]
                 for key in ("newly_excluded", "newly_allowed", "incomparable")
             )
-            changes["revalidate"] = (
+            comparison["revalidate"] = (
                 [row["property"] for row in dependents] if changed else []
             )
-            reverse["scenario_comparison"] = changes
+            if baseline_project:
+                reverse["lean_pages"] = (
+                    sorted(set(comparison["registered_proofs"].values()))
+                    if changed
+                    else []
+                )
+            reverse["scenario_comparison"] = comparison
+
         result["contract"] = reverse
     return result
 
@@ -260,6 +280,7 @@ def contract_lines(reverse):
         lines.append(f"  Scenario comparison ({change['scope']})")
         if suite := change.get("suite"):
             lines.append(f"    suite  {suite}  base {change['base']}")
+        lines.extend(f"    lean  {page}" for page in reverse.get("lean_pages", []))
         for label in ("newly_excluded", "newly_allowed"):
             lines.extend(f"    {label}  {row['description']}" for row in change[label])
         lines.extend(f"    incomparable  {key}" for key in change["incomparable"])

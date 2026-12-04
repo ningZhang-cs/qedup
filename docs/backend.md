@@ -232,3 +232,22 @@ reverse dependencies on the revalidation list, even if the examples agree.
 This runs finite checks in the suite's supplied model. The marked fragment
 and harness need to be self-contained in Lean's installed libraries. Teams
 still run their normal project proof workflow for end-to-end properties.
+
+### Run scenarios that import a registered project module
+
+A module suite uses the project's pinned Lake environment. Its TOML fields
+are `contract`, `source`, `module`, `build_script`, `proofs`, and
+`scenarios`. Point `build_script` at the repository's existing incremental
+Lean entry, which must accept the selected module name. Use `proofs` to map
+stable obligation names to the project's existing Lean pages. The source
+is a project-root module, for example `Project/Contract.lean` for
+`Project.Contract`. Scenarios can reference imported definitions by name.
+
+Pass `--baseline-project <prepared-checkout>` in addition to `--base`. This
+mode expects two separately prepared checkouts with the pinned packages
+already installed and only the registered contract source modified. The
+reviewed suite, build script, Lake configuration and lockfile must be
+identical. The same generated Lean cases import the real built module in
+each checkout. Output includes the registered `lean_pages` for a project
+CI runner to check. The mapping is reviewed project input. A broader PR
+needs the project's normal impact analysis.

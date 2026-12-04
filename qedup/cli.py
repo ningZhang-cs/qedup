@@ -132,6 +132,11 @@ def main(argv=None):
             sub.add_argument(
                 "--contract", help="reverse lookup by exact Lean contract name"
             )
+            sub.add_argument(
+                "--baseline-project",
+                type=Path,
+                help="prepared checkout for a project module suite",
+            )
             sub.add_argument("--call-index", type=Path, help="probe-rust extract JSON")
             sub.add_argument(
                 "--base", help="Git baseline for the reviewed Lean scenario suite"
@@ -259,6 +264,7 @@ def main(argv=None):
                     cases=args.cases,
                     scenario_suite=args.scenario_suite,
                     base=args.base,
+                    baseline_project=args.baseline_project,
                 )
             )
         elif args.cmd == "cache":
