@@ -343,7 +343,7 @@ proposition = "allows"
         self.assertEqual(
             old_program.replace(b"Prop := True", b"Prop := False"), new_program
         )
-        self.assertIn(b"example : (allows) ", old_program)
+        self.assertIn(b'#reduce ("QEDUP_SCENARIO 0", decide (allows))', old_program)
         self.assertEqual(lean.call_args_list[0].args[0], lean.call_args_list[1].args[0])
         comparison = json.loads(raw)["contract"]["scenario_comparison"]
         self.assertEqual(comparison["newly_excluded"][0]["id"], "receipt")

@@ -40,22 +40,11 @@ def contract_region(source, declaration):
 
 
 def checks(cases):
-    pages = []
-    for i, (_, case) in enumerate(cases):
-        prop = f"({case['proposition']})"
-        pages.append(f"""
-set_option linter.unusedTactic false in
-set_option linter.unreachableTactic false in
-example : {prop} ∨ ¬ {prop} := by
-  first
-  | have h : {prop} := by decide
-    trace "QEDUP_SCENARIO {i} true"
-    exact Or.inl h
-  | have h : ¬ {prop} := by decide
-    trace "QEDUP_SCENARIO {i} false"
-    exact Or.inr h
-""")
-    return "".join(pages)
+    # Kernel reduction yields a Bool while avoiding generated tactic branches.
+    return "".join(
+        f'\n#reduce ("QEDUP_SCENARIO {i}", decide ({case["proposition"]}))\n'
+        for i, (_, case) in enumerate(cases)
+    )
 
 
 def run_lean(command, path, program, cases, *, project=None):
@@ -77,7 +66,7 @@ def run_lean(command, path, program, cases, *, project=None):
         raise Problem(f"{path.stem} scenario check failed:\n{diagnostic[-3200:]}")
     values = {}
     for line in run.stdout.splitlines():
-        match = re.fullmatch(r"QEDUP_SCENARIO (\d+) (true|false)", line)
+        match = re.fullmatch(r'\("QEDUP_SCENARIO (\d+)", (true|false)\)', line)
         if not match:
             continue
         index = int(match[1])
