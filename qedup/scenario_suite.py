@@ -1,6 +1,8 @@
 """Compare a reviewed finite suite against two versions of a Lean contract."""
 
 import hashlib
+import json
+
 import os
 import re
 import subprocess
