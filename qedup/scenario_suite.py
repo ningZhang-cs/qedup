@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path, PurePosixPath
@@ -124,7 +125,7 @@ def run_suite(project, contract, suite_path, base, baseline_project=None):
         "proofs",
         "scenarios",
     }
-    module_mode = set(config) == module_fields
+    module_mode = set(config) in (module_fields, module_fields | {"scope_module"})
     if not module_mode and set(config) != fragment_fields:
         raise Problem("invalid scenario suite fields")
     if module_mode != (baseline_project is not None):
@@ -168,6 +169,14 @@ def run_suite(project, contract, suite_path, base, baseline_project=None):
                 "lake-manifest.json",
             )
         }
+        if "scope_module" in config:
+            scope_module = config["scope_module"]
+            if not isinstance(scope_module, str) or not re.fullmatch(
+                r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", scope_module
+            ):
+                raise Problem("invalid scenario scope module")
+            scope_path = scope_module.replace(".", "/") + ".py"
+            pinned[scope_path] = reviewed(scope_path)
         result = run_module_suite(
             project,
             baseline_project,
@@ -179,6 +188,7 @@ def run_suite(project, contract, suite_path, base, baseline_project=None):
             pinned,
             verification,
             cases,
+            suite_path,
         )
         if current(suite_path) != suite_data or any(
             current(p) != raw for p, raw in pinned.items()
@@ -255,6 +265,7 @@ def run_module_suite(
     pinned,
     verification,
     cases,
+    suite_path,
 ):
     module = config["module"]
     if (
@@ -294,20 +305,31 @@ def run_module_suite(
             "module scenario baseline inputs do not match the reviewed commit"
         )
 
-    # This pilot mode has an explicit one-file impact boundary. A wider diff
-    # needs the project's regular proof discovery and review.
-    def check_candidate_scope():
+    def candidate_inputs():
         changed = capture(
-            ["git", "diff", "--no-renames", "--name-only", "-z", commit, "--"],
-            project.root,
+            ["git", "diff", "--no-renames", "--name-only", "-z", commit, "--"], project.root
         ).split(b"\0")
+        paths = {os.fsdecode(path) for path in changed if path}
         untracked = capture(
             ["git", "ls-files", "-z", "--others", "--exclude-standard"], project.root
         )
-        if set(changed) - {b"", os.fsencode(source)} or untracked:
+        if untracked:
+            raise Problem("scenario comparison requires original PR acceptance for untracked inputs")
+        if scope_module := config.get("scope_module"):
+            plan = json.loads(capture(
+                [sys.executable, "-m", scope_module, "--base", commit,
+                 "--suite", suite_path, "--json-plan"],
+                project.root,
+            ))
+            if plan["fallback"] or set(plan["affected_inputs"]) != paths or (
+                paths and set(plan["lean"]) != set(proofs.values())
+            ):
+                raise Problem("scenario comparison requires original PR acceptance for unresolved inputs")
+        elif paths - {source}:
             raise Problem("module scenario suite requires a contract-only diff")
+        return {path: sha(inside(project.root, path).read_bytes()) for path in sorted(paths)}
 
-    check_candidate_scope()
+    inputs = candidate_inputs()
 
     program = (f"import {module}\n" + verification).encode()
     lake = [tool(project.cfg, "lake"), "env", "lean"]
@@ -327,9 +349,9 @@ def run_module_suite(
                     project=root,
                 )
             )
-    check_candidate_scope()
     if (
-        git("status", "--porcelain")
+        candidate_inputs() != inputs
+        or git("status", "--porcelain")
         or inside(project.root, source).read_bytes() != candidate
     ):
         raise Problem("module scenario sources changed during Lean comparison")
@@ -341,7 +363,8 @@ def run_module_suite(
         "lean_toolchain": pinned["lean-toolchain"].decode().strip(),
         "build_script": config["build_script"],
         "program_sha256": sha(program),
-        "contract_region_changed": baseline != candidate,
+        "contract_region_changed": bool(inputs),
+        "affected_inputs": inputs,
         "registered_proofs": proofs,
         "baseline_scenarios": before,
         "candidate_scenarios": after,
