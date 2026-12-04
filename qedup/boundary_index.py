@@ -174,6 +174,10 @@ def scenario_delta(contract, paths):
                 raise Problem(f"invalid scenario {key!r}: {path}")
         observations.append((rows, sha))
     (before, before_sha), (after, after_sha) = observations
+    return compare_scenarios(before, after, before_sha, after_sha)
+
+
+def compare_scenarios(before, after, before_sha, after_sha):
 
     lost, gained, incomparable = [], [], []
     for key in sorted(before.keys() | after.keys()):

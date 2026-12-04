@@ -6,6 +6,7 @@ import time
 from .boundary_index import contract_dependents, probe_calls, scenario_delta
 from .core import Problem, save_json
 from .plan import unit_config
+from .scenario_suite import run_suite
 from .verification import last_verification
 
 
@@ -51,11 +52,25 @@ def declarations(project, selected=None):
 
 
 def query(
-    project, selected=None, *, contract=None, call_index=None, callee=None, cases=None
+    project,
+    selected=None,
+    *,
+    contract=None,
+    call_index=None,
+    callee=None,
+    cases=None,
+    scenario_suite=None,
+    base=None,
 ):
     if bool(call_index) != bool(callee) or ((call_index or cases) and not contract):
         raise Problem(
             "--call-index and --callee require each other and --contract; --cases requires --contract"
+        )
+    if bool(scenario_suite) != bool(base) or (
+        scenario_suite and (cases or not contract)
+    ):
+        raise Problem(
+            "--scenario-suite requires --base and --contract and cannot be combined with --cases"
         )
     rows = declarations(project, selected)
     path = project.cache / "last-unit-check.json"
@@ -74,9 +89,13 @@ def query(
         reverse = {"contract": contract, "dependents": dependents}
         if call_index:
             reverse["call_index"] = probe_calls(project, call_index, callee, dependents)
-        if cases:
-            changes = scenario_delta(contract, cases)
-            changed = any(
+        if cases or scenario_suite:
+            changes = (
+                run_suite(project, contract, scenario_suite, base)
+                if scenario_suite
+                else scenario_delta(contract, cases)
+            )
+            changed = changes.get("contract_region_changed") or any(
                 changes[key]
                 for key in ("newly_excluded", "newly_allowed", "incomparable")
             )
@@ -239,6 +258,8 @@ def contract_lines(reverse):
             )
     if change := reverse.get("scenario_comparison"):
         lines.append(f"  Scenario comparison ({change['scope']})")
+        if suite := change.get("suite"):
+            lines.append(f"    suite  {suite}  base {change['base']}")
         for label in ("newly_excluded", "newly_allowed"):
             lines.extend(f"    {label}  {row['description']}" for row in change[label])
         lines.extend(f"    incomparable  {key}" for key in change["incomparable"])

@@ -192,3 +192,43 @@ Three paired runs used matching candidate snapshots and the same provisioned env
 The page edit saved 3.78 seconds at the median, or 53%. Unchanged inputs took 1.22 seconds with all eight stages reused in the same checkout. An intentionally wrong conversion factor failed the original native boundary assertion under both modes. A rehearsal of an actual Sandproof PR also passed both modes for the configured numeric property. That property is a subset of the full project validation. The preceding paired page-edit runs provide the controlled comparison.
 
 In the standalone worktree fixture on macOS, the first check took 19.33 seconds, repeat verification took 1.39 seconds, and a second worktree took 8.62 seconds with two Lean leaves reused. Two simultaneous requests for the same new leaves caused each eligible leaf to execute once. Available memory admitted one heavy worker at a time in that run. In the same fixture, cache GC reclaimed 5,490,154 logical bytes. All seven stages reused valid evidence after restoring the pinned origin. The Sandproof pilot reclaimed about 1.20 GiB of allocated workspace and cache blocks, measured immediately after GC. Explicit baseline verification after reclamation passed. Disk writes, allocated storage and peak process RSS are different measurements.
+
+### Run a reviewed Lean scenario suite
+
+For a small self-contained contract fragment, register the source, a Lean
+harness, and decidable propositions in a repository TOML file. The Lean
+source puts `-- qedup:begin allows` and `-- qedup:end allows` on their own
+lines around the `def allows` declaration. The harness supplies the types and decidability instances around a single
+`-- qedup:contract` line, where the tool inserts the fragment.
+
+```toml
+contract = "MyModule.commitContract"
+source = "proofs/Commit.lean"
+declaration = "allows"
+harness = "proofs/CommitHarness.lean"
+lean_toolchain = "leanprover/lean4:v4.31.0"
+
+[scenarios.error_applied]
+description = "Commit returned an error after applying the transaction"
+proposition = "allows true (.Err ⟨1⟩)"
+```
+
+Commit the suite and harness to the reviewed base. With the corresponding
+Lean release installed in elan, run:
+
+```sh
+qedup bounds --contract MyModule.commitContract --base <reviewed-commit> \
+  --scenario-suite proofs/commit-scenarios.toml --json
+```
+
+The check copies the exact marked source from the base and the working tree
+into two temporary Lean files. Both programs use the same harness and
+propositions read from Git. Changing the suite or its harness requires
+reviewing a new base. Each case must be decided by Lean, and a failed build
+or incomplete result stops the comparison. The report identifies both source
+and program digests. Any change to the marked fragment puts the registered
+reverse dependencies on the revalidation list, even if the examples agree.
+
+This runs finite checks in the suite's supplied model. The marked fragment
+and harness need to be self-contained in Lean's installed libraries. Teams
+still run their normal project proof workflow for end-to-end properties.

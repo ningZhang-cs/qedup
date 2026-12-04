@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from qedup.bounds import record_check
 from qedup.cli import display, main
@@ -272,3 +273,83 @@ uses = ["{self.unit}#lost_reply"]
         rc, raw = self.cli(*args)
         self.assertEqual(rc, 1)
         self.assertIn("does not match HEAD", raw)
+
+    def test_runs_one_reviewed_suite_against_git_and_worktree(self):
+        contract = self.module + ".commitContract"
+        source = self.root / "Contract.lean"
+        harness = self.root / "Harness.lean"
+        suite = self.root / "cases.toml"
+        old = "-- qedup:begin allows\ndef allows : Prop := True\n-- qedup:end allows\n"
+        source.write_text(old)
+        harness.write_text("-- qedup:contract\n")
+        suite.write_text(f"""
+contract = "{contract}"
+source = "Contract.lean"
+declaration = "allows"
+harness = "Harness.lean"
+lean_toolchain = "leanprover/lean4:v4.31.0"
+[scenarios.receipt]
+description = "A recognized receipt"
+proposition = "allows"
+""")
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-qm",
+                "reviewed cases",
+            ],
+            cwd=self.root,
+            check=True,
+        )
+        source.write_text(old.replace("True", "False"))
+        args = [
+            "--contract",
+            contract,
+            "--scenario-suite",
+            suite.name,
+            "--base",
+            "HEAD",
+            "--json",
+        ]
+        with (
+            mock.patch("qedup.scenario_suite.tool", return_value="lean"),
+            mock.patch(
+                "qedup.scenario_suite.run_lean",
+                side_effect=[
+                    {
+                        "receipt": {
+                            "description": "A recognized receipt",
+                            "allowed": True,
+                        }
+                    },
+                    {
+                        "receipt": {
+                            "description": "A recognized receipt",
+                            "allowed": False,
+                        }
+                    },
+                ],
+            ) as lean,
+        ):
+            rc, raw = self.cli(*args)
+        self.assertEqual(rc, 0, raw)
+        old_program, new_program = (call.args[2] for call in lean.call_args_list)
+        self.assertEqual(
+            old_program.replace(b"Prop := True", b"Prop := False"), new_program
+        )
+        self.assertIn(b"example : (allows) ", old_program)
+        self.assertEqual(lean.call_args_list[0].args[0], lean.call_args_list[1].args[0])
+        comparison = json.loads(raw)["contract"]["scenario_comparison"]
+        self.assertEqual(comparison["newly_excluded"][0]["id"], "receipt")
+        self.assertEqual(comparison["revalidate"], [self.unit + "#lost_reply"])
+
+        suite.write_text(suite.read_text().replace('"allows"', '"True"', 1))
+        rc, raw = self.cli(*args)
+        self.assertEqual(rc, 1)
+        self.assertIn("scenario suite input changed since baseline", raw)

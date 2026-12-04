@@ -133,6 +133,12 @@ def main(argv=None):
                 "--contract", help="reverse lookup by exact Lean contract name"
             )
             sub.add_argument("--call-index", type=Path, help="probe-rust extract JSON")
+            sub.add_argument(
+                "--base", help="Git baseline for the reviewed Lean scenario suite"
+            )
+            sub.add_argument(
+                "--scenario-suite", help="repository-relative scenario suite TOML"
+            )
             sub.add_argument("--callee", help="exact probe-rust callee code-name")
             sub.add_argument(
                 "--cases",
@@ -251,6 +257,8 @@ def main(argv=None):
                     call_index=args.call_index,
                     callee=args.callee,
                     cases=args.cases,
+                    scenario_suite=args.scenario_suite,
+                    base=args.base,
                 )
             )
         elif args.cmd == "cache":
