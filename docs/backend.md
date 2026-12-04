@@ -68,6 +68,41 @@ A fresh audit reads the approved Lean expression and each checked site obligatio
 
 `contract_details` shows the Lean type and definition, where available, of each declared contract. An opaque external callee in a registered call view is identified at the witnessed site. Additional model choices inside imported definitions still need review. Historical receipts produced before this diagnostic continue to display the information they originally recorded.
 
+### Reverse lookup for an external contract
+
+Use `qedup bounds --contract MyModule.commitContract` to list the properties
+that declare the contract and consumers reached through registered property
+references. The lookup spans units even when a positional unit filters the
+regular declarations and history. It reports the current declarations.
+
+Optionally generate a call graph with `probe-rust extract <crate>
+--with-locations -o calls.json` and pass `--call-index calls.json --callee
+'<exact probe code-name>'`. Use a fresh export from a clean Rust checkout
+with the intended build configuration. The command checks the index commit
+and refuses local Rust and Cargo changes. It displays indexed calls as
+candidates. An export can include test code and omit calls it cannot resolve.
+
+A call-site declaration can include
+`probe = { caller = "probe:…", callee = "probe:…", line = 42 }`, using exact
+code-names and the existing workspace-relative `source`. This explicitly
+links the source location to the already declared proof obligation. The
+index does not discharge the obligation. `missing_site_binding` means the
+location has no linked declaration in the selected contract's dependents.
+`missing_evidence` means a linked declaration lacks evidence or a required
+binding. `bound_declaration` means the binding and declaration are present.
+Check the separate verification results for the outcome on a specific
+snapshot. A duplicate location or an edge without a line remains unresolved.
+
+Pass `--cases old.json new.json` to compare observations for the same
+contract. Each file has a `contract` string and a `scenarios` object keyed
+by stable scenario ID. Each scenario has a `description` string and an
+`allowed` boolean obtained from an independent check of its version of the
+contract. The report lists newly excluded and newly allowed cases, as well
+as missing or relabelled cases that it cannot compare. A difference marks
+the registered reverse dependencies for revalidation. The comparison covers
+the supplied cases and does not establish equivalence or grant proof reuse.
+The report hashes the inputs for traceability.
+
 ### Existing project extraction providers
 
 Projects that already have an approved extraction and Lean build pipeline may select a reviewed Python adapter in their unit configuration. The default backend invokes Charon and Aeneas directly. A provider executes project code with the privileges of the invoking verification process. Review the exact script and its recipe before running it.

@@ -83,6 +83,7 @@ def validate(cfg):
                     "evidence",
                     "obligation",
                     "lemma",
+                    "probe",
                     "caller",
                     "callee",
                 }
@@ -102,6 +103,20 @@ def validate(cfg):
                 raise Problem(
                     f"invalid call site source, premise or duplicate id: {sid}"
                 )
+            if "probe" in site:
+                probe = site["probe"]
+                if (
+                    not isinstance(probe, dict)
+                    or probe.keys() != {"caller", "callee", "line"}
+                    or any(
+                        not isinstance(probe[key], str)
+                        or not probe[key].startswith("probe:")
+                        for key in ("caller", "callee")
+                    )
+                    or type(probe["line"]) is not int
+                    or probe["line"] < 1
+                ):
+                    raise Problem("invalid probe-rust call-site binding")
             if "lemma" in site:
                 if (
                     "evidence" in site

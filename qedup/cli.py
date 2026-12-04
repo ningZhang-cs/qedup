@@ -129,6 +129,18 @@ def main(argv=None):
             sub.add_argument(
                 "unit", nargs="?", help="optional unit id, defaults to all units"
             )
+            sub.add_argument(
+                "--contract", help="reverse lookup by exact Lean contract name"
+            )
+            sub.add_argument("--call-index", type=Path, help="probe-rust extract JSON")
+            sub.add_argument("--callee", help="exact probe-rust callee code-name")
+            sub.add_argument(
+                "--cases",
+                type=Path,
+                nargs=2,
+                metavar=("BASELINE", "CANDIDATE"),
+                help="compare finite contract scenario observations",
+            )
         if name == "init":
             sub.add_argument("--dry-run", action="store_true")
         if name in ("affected", "verify"):
@@ -231,7 +243,16 @@ def main(argv=None):
                 result.update(property=args.property, unit=unit)
             result.update(historical=True, receipt=receipt)
         elif args.cmd == "bounds":
-            result.update(bounds.query(project, args.unit))
+            result.update(
+                bounds.query(
+                    project,
+                    args.unit,
+                    contract=args.contract,
+                    call_index=args.call_index,
+                    callee=args.callee,
+                    cases=args.cases,
+                )
+            )
         elif args.cmd == "cache":
             target = getattr(args, "target_mib", None)
             if target is not None and target < 0:

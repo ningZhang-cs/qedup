@@ -3,6 +3,7 @@
 import json
 import time
 
+from .boundary_index import contract_dependents, probe_calls, scenario_delta
 from .core import Problem, save_json
 from .plan import unit_config
 from .verification import last_verification
@@ -49,15 +50,42 @@ def declarations(project, selected=None):
     return rows
 
 
-def query(project, selected=None):
+def query(
+    project, selected=None, *, contract=None, call_index=None, callee=None, cases=None
+):
+    if bool(call_index) != bool(callee) or ((call_index or cases) and not contract):
+        raise Problem(
+            "--call-index and --callee require each other and --contract; --cases requires --contract"
+        )
     rows = declarations(project, selected)
     path = project.cache / "last-unit-check.json"
     previous_check = json.loads(path.read_bytes()) if path.is_file() else None
-    return {
+    result = {
         "units": rows,
         "historical_verification": historical(last_verification(project), selected),
         "historical_check": historical(previous_check, selected),
     }
+    if contract:
+        dependents = contract_dependents(
+            declarations(project) if selected else rows, contract
+        )
+        if not dependents:
+            raise Problem(f"no declared dependents for contract: {contract}")
+        reverse = {"contract": contract, "dependents": dependents}
+        if call_index:
+            reverse["call_index"] = probe_calls(project, call_index, callee, dependents)
+        if cases:
+            changes = scenario_delta(contract, cases)
+            changed = any(
+                changes[key]
+                for key in ("newly_excluded", "newly_allowed", "incomparable")
+            )
+            changes["revalidate"] = (
+                [row["property"] for row in dependents] if changed else []
+            )
+            reverse["scenario_comparison"] = changes
+        result["contract"] = reverse
+    return result
 
 
 def historical(previous, selected):
@@ -192,8 +220,36 @@ def declaration_lines(units):
     return lines
 
 
+def contract_lines(reverse):
+    lines = ["", "Contract " + reverse["contract"]]
+    for row in reverse["dependents"]:
+        lines.append(f"  {row['relation']}  {row['property']}")
+        for site in row["sites"]:
+            lines.append(f"    site {site['id']}  {site['status']}  {site['source']}")
+    if index := reverse.get("call_index"):
+        lines.append(f"  probe-rust {index['tool_version']}  {index['scope']}")
+        if not index["calls"]:
+            lines.append("    No calls to this callee in the supplied index.")
+        for call in index["calls"]:
+            location = f"{call['source']}:{call['line'] or '?'}"
+            caller = " ".join(call["caller"].split())
+            lines.append(f"    {call['status']}  {location}  {caller}")
+            lines.extend(
+                f"      {site['property']} / {site['id']}" for site in call["sites"]
+            )
+    if change := reverse.get("scenario_comparison"):
+        lines.append(f"  Scenario comparison ({change['scope']})")
+        for label in ("newly_excluded", "newly_allowed"):
+            lines.extend(f"    {label}  {row['description']}" for row in change[label])
+        lines.extend(f"    incomparable  {key}" for key in change["incomparable"])
+        lines.extend(f"    revalidate  {ref}" for ref in change["revalidate"])
+    return lines
+
+
 def format_bounds(result):
     lines = ["Current declarations", *declaration_lines(result["units"])]
+    if reverse := result.get("contract"):
+        lines.extend(contract_lines(reverse))
     for label, previous in (
         ("Historical verification", result["historical_verification"]),
         ("Historical unit check", result["historical_check"]),

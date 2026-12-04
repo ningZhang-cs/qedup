@@ -158,3 +158,117 @@ premise = "original transaction"
         rc, raw = self.cli("store::unknown", "--json")
         self.assertEqual(rc, 1)
         self.assertIn("unknown", json.loads(raw)["error"])
+
+    def test_contract_reverse_lookup_and_index_do_not_grant_evidence(self):
+        caller = "probe:store/1/journal/save()"
+        callee = "probe:db/1/Transaction#commit()"
+        with (self.folder / "unit.toml").open("a") as config:
+            config.write(
+                f'probe = {{ caller = "{caller}", callee = "{callee}", line = 1 }}\n'
+            )
+        consumer = self.proj.unitdir("store::api")
+        consumer.mkdir()
+        (consumer / "unit.toml").write_text(f"""
+[[property]]
+id = "public_reply"
+page = "Reply"
+statement = "{self.module}.replyStatement"
+theorem = "{self.module}.reply"
+roots = ["store::public_reply"]
+uses = ["{self.unit}#lost_reply"]
+""")
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-qm",
+                "baseline",
+            ],
+            cwd=self.root,
+            check=True,
+        )
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        index = self.root / "index.json"
+        data = {
+            "schema": "probe-rust/extract",
+            "schema-version": "3.0",
+            "tool": {"name": "probe-rust"},
+            "source": {"commit": head},
+            "data": {
+                callee: {"code-path": "", "language": "rust"},
+                caller: {
+                    "language": "rust",
+                    "code-path": "src/journal.rs",
+                    "dependencies": [callee],
+                    "dependencies-with-locations": [
+                        {"code-name": callee, "line": 1},
+                        {"code-name": callee, "line": 2},
+                    ],
+                },
+            },
+        }
+        save_json(index, data)
+        contract = self.module + ".commitContract"
+        before = self.root / "before.json"
+        after = self.root / "after.json"
+        scenarios = {
+            "lost_reply": {
+                "description": "Commit applied but returned an error",
+                "allowed": True,
+            },
+            "unknown": {"description": "Removed observation", "allowed": True},
+        }
+        save_json(before, {"contract": contract, "scenarios": scenarios})
+        after_scenarios = {"lost_reply": {**scenarios["lost_reply"], "allowed": False}}
+        save_json(after, {"contract": contract, "scenarios": after_scenarios})
+        args = [
+            self.unit,
+            "--json",
+            "--contract",
+            contract,
+            "--call-index",
+            str(index),
+            "--callee",
+            callee,
+            "--cases",
+            str(before),
+            str(after),
+        ]
+        rc, raw = self.cli(*args)
+        self.assertEqual(rc, 0, raw)
+        result = json.loads(raw)["contract"]
+        self.assertEqual(
+            [(r["property"], r["relation"]) for r in result["dependents"]],
+            [
+                ("store::api#public_reply", "transitive"),
+                (self.unit + "#lost_reply", "direct"),
+            ],
+        )
+        self.assertEqual(
+            [(r["line"], r["status"]) for r in result["call_index"]["calls"]],
+            [(1, "missing_evidence"), (2, "missing_site_binding")],
+        )
+        delta = result["scenario_comparison"]
+        self.assertEqual(delta["newly_excluded"][0]["id"], "lost_reply")
+        self.assertEqual(delta["incomparable"], ["unknown"])
+        self.assertEqual(
+            delta["revalidate"], ["store::api#public_reply", self.unit + "#lost_reply"]
+        )
+
+        (self.root / "src/journal.rs").write_text("pub fn save() { todo!() }")
+        rc, raw = self.cli(*args)
+        self.assertEqual(rc, 1)
+        self.assertIn("clean Rust", raw)
+
+        data["source"]["commit"] = "another commit"
+        save_json(index, data)
+        rc, raw = self.cli(*args)
+        self.assertEqual(rc, 1)
+        self.assertIn("does not match HEAD", raw)
