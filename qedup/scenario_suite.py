@@ -45,6 +45,7 @@ def checks(cases):
         prop = f"({case['proposition']})"
         pages.append(f"""
 set_option linter.unusedTactic false in
+set_option linter.unreachableTactic false in
 example : {prop} ∨ ¬ {prop} := by
   first
   | have h : {prop} := by decide
